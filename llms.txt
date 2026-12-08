@@ -22,6 +22,8 @@ compares the vehicle with a selected profile and writes Markdown and JSON report
 GitHub Actions runs the offline pytest command above on Ubuntu with Python 3.12.
 It checks parameter profiles, exercises the Lua scripts through Lupa with simulated
 autopilot bindings, tests the CLI with a fake vehicle, and checks repository hygiene.
+The name filter also excludes six offline cases whose test names or IDs contain
+"sitl". Run pytest -v -m "not sitl" to include those cases locally.
 The optional binding comparison needs an ArduPilot source tree (ARDUPILOT_SRC).
 
 For simulator integration, set ARDUPILOT_SITL_BIN to a built ArduCopter binary
