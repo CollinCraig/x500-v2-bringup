@@ -1,0 +1,33 @@
+# X500 V2 Bring-Up and Safety Pack
+
+Install from a checkout with Python 3.10 or newer. The CLI uses the parameter
+profiles in the checkout.
+
+    python -m pip install -e ".[test]"
+    x500-preflight --help
+    python tools/validate_params.py
+    pytest -v -k "not sitl"
+
+This repository contains ArduCopter profiles, Lua safety scripts and props-off
+bench procedures for the Holybro X500 V2 with a Pixhawk 6C. The MAVLink CLI
+compares the vehicle with a selected profile and writes Markdown and JSON reports.
+
+- params/ contains the base profile, battery and environment overlays, and OpenDroneID template.
+- data/ contains the ArduCopter 4.7.2 parameter metadata used for validation.
+- scripts/ contains companion_watchdog.lua and smart_battery_guard.lua.
+- preflight_cli/cli.py defines the x500-preflight command.
+- tests/ covers profile validation, Lua logic, CLI behaviour and repository hygiene.
+- docs/ contains the hardware procedures. verification/ contains prior SITL results.
+
+GitHub Actions runs the offline pytest command above on Ubuntu with Python 3.12.
+It checks parameter profiles, exercises the Lua scripts through Lupa with simulated
+autopilot bindings, tests the CLI with a fake vehicle, and checks repository hygiene.
+The optional binding comparison needs an ArduPilot source tree (ARDUPILOT_SRC).
+
+For simulator integration, set ARDUPILOT_SITL_BIN to a built ArduCopter binary
+and run python -m pytest -m sitl. Wiring, motor order, sensor installation and
+radio operation require physical bench checks. Keep propellers off on the bench.
+Physical bench verification and first flight are pending.
+
+License: MIT for repository code and documents. The parameter metadata comes
+from ArduPilot (GPL-3.0-or-later). See LICENSE and data/README.md.

@@ -1,5 +1,7 @@
 # X500 V2 Bring-Up and Safety Pack
 
+[![CI](https://github.com/CollinCraig/x500-v2-bringup/actions/workflows/ci.yml/badge.svg)](https://github.com/CollinCraig/x500-v2-bringup/actions/workflows/ci.yml)
+
 Parameter profiles, two Lua safety scripts, a props-off preflight tool and
 bring-up procedures for a Holybro X500 V2 with a Pixhawk 6C and a Raspberry
 Pi 5 companion, on ArduCopter 4.7.x.
