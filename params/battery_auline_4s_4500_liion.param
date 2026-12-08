@@ -1,0 +1,31 @@
+# battery_auline_4s_4500_liion.param
+# Battery overlay A: Auline 21700 S70 4S 4500 mAh 70 A Li-ion. 16.8 V full.
+# Load after x500_v2_base.param. ArduCopter 4.7.x parameter names.
+#
+# Li-ion has a steep, near-linear voltage curve and a high internal resistance.
+# The voltage under load is lower than a LiPo at the same charge, so the voltage
+# thresholds are lower than the LiPo overlay. Capacity thresholds are 20 and 10 percent.
+# Values are starting points. Nothing here has flown.
+
+BATT_CAPACITY,4500
+# 3.50 V per cell at rest to arm.
+BATT_ARM_VOLT,14.0
+# 3.30 V per cell under load: low. 3.20 V per cell: critical.
+# 12.8 V is also the documented minimum input of the Rev 1.1 carrier.
+BATT_LOW_VOLT,13.2
+BATT_CRT_VOLT,12.8
+# 20 percent and 10 percent of 4500 mAh.
+BATT_LOW_MAH,900
+BATT_CRT_MAH,450
+MOT_BAT_VOLT_MAX,16.8
+# 3.00 V per cell.
+MOT_BAT_VOLT_MIN,12.0
+
+# ---- smart_battery_guard.lua (script parameters, second load pass) ----
+# 1: Li-ion curve.
+SBG_CHEM,1
+SBG_CELLS,4
+# Pack resistance estimate in milliohms, with leads. Measure and correct.
+SBG_RES_MOHM,72
+SBG_WARN_PCT,20
+SBG_CRIT_PCT,10

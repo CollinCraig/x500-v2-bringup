@@ -1,0 +1,133 @@
+"""Bench sign-off report: one Markdown file and one JSON file per run."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Sequence
+
+from . import __version__
+from .checks import CheckResult, overall_verdict
+
+STATUS_MARK = {"PASS": "PASS", "WARN": "WARN", "FAIL": "FAIL", "SKIP": "NOT DONE"}
+
+
+@dataclass
+class RunInfo:
+    connect: str
+    mode: str  # interactive, non-interactive, sitl
+    battery: str
+    env: str
+    opendroneid: bool
+    profile_files: list[str]
+    started_utc: datetime
+    finished_utc: datetime
+    extra_overlays: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+
+
+def utc_stamp(moment: datetime) -> str:
+    return moment.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+
+def report_basename(info: RunInfo) -> str:
+    return f"bench-signoff-{utc_stamp(info.started_utc)}-{info.battery}-{info.env}"
+
+
+def to_json_dict(info: RunInfo, results: Sequence[CheckResult]) -> dict:
+    return {
+        "tool": "x500-preflight",
+        "tool_version": __version__,
+        "verdict": overall_verdict(results),
+        "valid_for_flight_signoff": info.mode != "sitl" and not info.extra_overlays,
+        "started_utc": info.started_utc.astimezone(timezone.utc).isoformat(),
+        "finished_utc": info.finished_utc.astimezone(timezone.utc).isoformat(),
+        "connect": info.connect,
+        "mode": info.mode,
+        "profile": {
+            "battery": info.battery,
+            "env": info.env,
+            "opendroneid": info.opendroneid,
+            "files": info.profile_files,
+            "extra_overlays": info.extra_overlays,
+        },
+        "notes": info.notes,
+        "counts": {
+            status: sum(1 for r in results if r.status == status) for status in ("PASS", "WARN", "FAIL", "SKIP")
+        },
+        "checks": [r.to_dict() for r in results],
+    }
+
+
+def to_markdown(info: RunInfo, results: Sequence[CheckResult]) -> str:
+    verdict = overall_verdict(results)
+    lines: list[str] = []
+    lines.append("# X500 V2 props-off bench sign-off")
+    lines.append("")
+    lines.append(f"**Verdict: {verdict}**")
+    lines.append("")
+    if info.mode == "sitl" or info.extra_overlays:
+        lines.append("> Simulator or test overlay run. Not valid as a flight sign-off.")
+        lines.append("")
+    lines.append("| Item | Value |")
+    lines.append("| --- | --- |")
+    lines.append(f"| Started (UTC) | {info.started_utc.astimezone(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')} |")
+    lines.append(f"| Finished (UTC) | {info.finished_utc.astimezone(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')} |")
+    lines.append(f"| Link | `{info.connect}` |")
+    lines.append(f"| Mode | {info.mode} |")
+    lines.append(f"| Battery profile | {info.battery} |")
+    lines.append(f"| Environment profile | {info.env} |")
+    lines.append(f"| OpenDroneID overlay | {'yes' if info.opendroneid else 'no'} |")
+    lines.append(f"| Profile files | {', '.join('`' + name + '`' for name in info.profile_files)} |")
+    if info.extra_overlays:
+        lines.append(f"| Extra overlays | {', '.join('`' + name + '`' for name in info.extra_overlays)} |")
+    lines.append(f"| Tool | x500-preflight {__version__} |")
+    lines.append("")
+    lines.append("## Checklist")
+    lines.append("")
+    lines.append("| # | Check | Result | Summary |")
+    lines.append("| --- | --- | --- | --- |")
+    for index, result in enumerate(results, start=1):
+        summary = result.summary.replace("|", "/")
+        lines.append(f"| {index} | {result.title} | {STATUS_MARK[result.status]} | {summary} |")
+    lines.append("")
+    problems = [r for r in results if r.status != "PASS" and r.details]
+    if problems:
+        lines.append("## Findings")
+        lines.append("")
+        for result in problems:
+            lines.append(f"### {result.title}: {STATUS_MARK[result.status]}")
+            lines.append("")
+            for detail in result.details:
+                lines.append(f"- {detail}")
+            lines.append("")
+    if info.notes:
+        lines.append("## Notes")
+        lines.append("")
+        for note in info.notes:
+            lines.append(f"- {note}")
+        lines.append("")
+    lines.append("## Sign-off")
+    lines.append("")
+    lines.append("- [ ] Propellers were OFF for the whole test.")
+    lines.append("- [ ] Every FAIL and NOT DONE item above is closed or accepted in writing.")
+    lines.append("- [ ] The battery profile above is the pack that will fly.")
+    lines.append("")
+    lines.append("Operator: ____________________  Date: ____________________")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def write_reports(out_dir: str | Path, info: RunInfo, results: Sequence[CheckResult]) -> tuple[Path, Path]:
+    out_path = Path(out_dir)
+    out_path.mkdir(parents=True, exist_ok=True)
+    base = report_basename(info)
+    md_path = out_path / f"{base}.md"
+    json_path = out_path / f"{base}.json"
+    md_path.write_text(to_markdown(info, results), encoding="utf-8", newline="\n")
+    json_path.write_text(
+        json.dumps(to_json_dict(info, results), indent=2, sort_keys=False) + "\n", encoding="utf-8", newline="\n"
+    )
+    return md_path, json_path

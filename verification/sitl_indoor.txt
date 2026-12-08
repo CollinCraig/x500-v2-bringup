@@ -1,0 +1,23 @@
+scenario: indoor
+result: PASS (6 of 6 assertions passed)
+
+[   0.00] === scenario indoor ===
+[  29.83] profile [x500_v2_base.param, battery_zeee_4s_3300_lipo.param, env_indoor_cage.param, sitl_bench_overrides.param, sitl_flight_overrides.param] pass 1: 205 set, 16 not yet present; pass 2: 221 set, 0 missing, 0 mismatched
+[  29.85] scenario value: SIM_GPS1_ENABLE = 0
+[  29.88] scenario value: WDG_ENABLE = 0
+[  34.74] GPS1_TYPE 0, SIM_GPS1_ENABLE 0: no GPS at all
+[  35.12] FENCE_ENABLE 1, FENCE_TYPE 1, EK3_SRC1_VELXY 5, RNGFND1_MAX 5
+[  35.14] safety switch pressed (MAV_CMD_DO_SET_SAFETY_SWITCH_STATE, result 0)
+[  44.62] pre-arm check healthy after 9 s
+[  44.62] GPS_RAW_INT: none received
+[  52.97] rangefinder below RNGFND1_MIN on the ground: arm in LOITER refused: True
+[  52.97] ASSERT PASS: LOITER refuses to arm while the rangefinder reads below RNGFND1_MIN on the ground
+[  55.17] rangefinder reads 0.12 m on the ground: arm accepted after 2 s (1 refusals)
+[  55.17] ASSERT PASS: armed in LOITER with no GPS and the altitude fence enabled (pre-arm texts: [])
+[  80.45] 25 s of full climb demand in LOITER: peak height 2.40 m (limit 2.50 m from RNGFND1_MAX 5)
+[  80.45] ASSERT PASS: the climb stopped at the optical flow height limit (2.40 m, limit 2.50 m)
+[  98.47] 15 s hands-off LOITER on optical flow: true drift 0.19 m
+[  98.47] ASSERT PASS: position held on optical flow without GPS (drift 0.19 m in 15 s)
+[  98.47] ASSERT PASS: still in LOITER and armed: no EKF or fence failsafe
+[ 109.59] landed and disarmed
+[ 109.59] ASSERT PASS: zero Lua errors during the whole scenario

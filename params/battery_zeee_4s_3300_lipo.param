@@ -1,0 +1,30 @@
+# battery_zeee_4s_3300_lipo.param
+# Battery overlay B: Zeee 4S 3300 mAh soft-pack LiPo. 16.8 V full.
+# Load after x500_v2_base.param. ArduCopter 4.7.x parameter names.
+#
+# LiPo has a flat plateau near 3.7 to 3.85 V per cell and a sharp knee below 3.6 V.
+# Voltage tells little on the plateau, so the capacity thresholds do the main work
+# and the voltage thresholds catch the knee. Capacity thresholds are 20 and 10 percent.
+# Values are starting points. Nothing here has flown.
+
+BATT_CAPACITY,3300
+# 3.675 V per cell at rest to arm.
+BATT_ARM_VOLT,14.7
+# 3.60 V per cell: low. 3.50 V per cell: critical.
+BATT_LOW_VOLT,14.4
+BATT_CRT_VOLT,14.0
+# 20 percent and 10 percent of 3300 mAh.
+BATT_LOW_MAH,660
+BATT_CRT_MAH,330
+MOT_BAT_VOLT_MAX,16.8
+# 3.30 V per cell.
+MOT_BAT_VOLT_MIN,13.2
+
+# ---- smart_battery_guard.lua (script parameters, second load pass) ----
+# 0: LiPo curve.
+SBG_CHEM,0
+SBG_CELLS,4
+# Pack resistance estimate in milliohms, with leads. Measure and correct.
+SBG_RES_MOHM,28
+SBG_WARN_PCT,20
+SBG_CRIT_PCT,10

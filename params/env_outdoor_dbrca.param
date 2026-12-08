@@ -1,0 +1,75 @@
+# env_outdoor_dbrca.param
+# Environment overlay: outdoor first-flight site. Open grass, GPS primary.
+# Load after x500_v2_base.param and one battery overlay. ArduCopter 4.7.x parameter names.
+#
+# First-flight box: 60 m radius, 35 m maximum altitude, both measured from home.
+# This file and env_indoor_cage.param set the same names, so loading one fully
+# replaces the other.
+# Values are starting points. Nothing here has flown.
+
+# ---- Position sources: GPS primary, MTF-01P optical flow on the source switch ----
+GPS1_TYPE,1
+# Set 1: GPS position and velocity, barometer height, compass yaw.
+EK3_SRC1_POSXY,3
+EK3_SRC1_VELXY,3
+EK3_SRC1_POSZ,1
+EK3_SRC1_VELZ,3
+EK3_SRC1_YAW,1
+# Set 2 (source switch, middle): MTF-01P optical flow velocity.
+EK3_SRC2_POSXY,0
+EK3_SRC2_VELXY,5
+EK3_SRC2_POSZ,1
+EK3_SRC2_VELZ,0
+EK3_SRC2_YAW,1
+# Set 3 (source switch, high): a copy of set 2.
+EK3_SRC3_POSXY,0
+EK3_SRC3_VELXY,5
+EK3_SRC3_POSZ,1
+EK3_SRC3_VELZ,0
+EK3_SRC3_YAW,1
+# Full MTF-01P range.
+RNGFND1_MAX,12.0
+# The barometer holds height.
+SURFTRAK_MODE,0
+# Arming needs a position, so that RTL has a home.
+ARMING_NEED_LOC,1
+
+# ---- Geofence: 60 m radius, 35 m altitude ----
+FENCE_ENABLE,1
+# Altitude, circle, polygon.
+FENCE_TYPE,7
+# RTL, or land if RTL is not possible.
+FENCE_ACTION,1
+FENCE_ALT_MAX,35
+FENCE_RADIUS,60
+FENCE_MARGIN,2
+
+# ---- RTL ----
+# 15 m is below FENCE_ALT_MAX minus FENCE_MARGIN. It must clear every obstacle at the site.
+RTL_ALT_M,15
+RTL_ALT_FINAL_M,0
+RTL_LOIT_TIME,5000
+RTL_SPEED_MS,0
+RTL_CLIMB_MIN_M,0
+
+# ---- Failsafe actions ----
+# Radio loss: RTL. Ground station loss: RTL.
+FS_THR_ENABLE,1
+FS_GCS_ENABLE,1
+# Battery low: RTL. Battery critical: land.
+BATT_FS_LOW_ACT,2
+BATT_FS_CRT_ACT,1
+# Companion heartbeat lost in GUIDED: Loiter.
+WDG_ACT_MODE,5
+
+# ---- Speeds, accelerations and angles ----
+ATC_ANGLE_MAX,30
+PILOT_SPD_UP,1.5
+PILOT_SPD_DN,1.0
+PILOT_ACC_Z,2.0
+LOIT_SPEED_MS,5
+LOIT_ACC_MAX_M,2.5
+WP_SPD,3
+WP_SPD_UP,1.5
+WP_SPD_DN,1.0
+LAND_SPD_MS,0.4

@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "x500-preflight"
+version = "0.1.0"
+description = "Props-off bench sign-off over MAVLink for a Holybro X500 V2 on ArduCopter 4.7"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+dependencies = ["pymavlink>=2.4.40"]
+
+[project.optional-dependencies]
+test = ["pytest>=6.2", "lupa>=2.0"]
+
+[project.scripts]
+x500-preflight = "preflight_cli.cli:main"
+
+[tool.setuptools]
+packages = ["preflight_cli"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "sitl: needs a local ArduCopter SITL binary (set ARDUPILOT_SITL_BIN)",
+]

@@ -1,0 +1,26 @@
+# opendroneid_template.param
+# Holybro Remote ID module (SKU 21514) on CAN1, DroneCAN. ArduCopter 4.7.x parameter names.
+# Load last, after the base, battery and environment files.
+#
+# The firmware must be built with OpenDroneID (docs/04-opendroneid-build-and-flash.md).
+# If DID_ENABLE is missing after the first load and reboot, this firmware has no
+# OpenDroneID support. Stop and flash an OpenDroneID build.
+#
+# Identity is NOT stored in this file and is not an autopilot parameter:
+#   UAS ID (serial number):  <YOUR_UAS_SERIAL>     set in the Remote ID module
+#   Operator ID:             <YOUR_OPERATOR_ID>    sent by the ground station
+#   Registration number:     <YOUR_FAA_REGISTRATION_NUMBER>   label on the airframe
+# Keep the real values out of this repository.
+
+# ---- CAN1 as DroneCAN ----
+CAN_P1_DRIVER,1
+CAN_D1_PROTOCOL,1
+
+# ---- OpenDroneID over DroneCAN driver 1, no MAVLink serial port ----
+DID_ENABLE,1
+DID_CANDRIVER,1
+DID_MAVPORT,-1
+# 0: the module does not block arming (bench and props-off work).
+# Set 1 before the first outdoor flight. Arming is then refused until the module
+# reports that it is ready: UAS ID set, GPS fix, operator location received.
+DID_OPTIONS,0

@@ -1,0 +1,176 @@
+# Lua safety scripts
+
+Two scripts for ArduCopter 4.7.x on the Pixhawk 6C.
+
+| Script | Function |
+| --- | --- |
+| `companion_watchdog.lua` | Takes the vehicle out of GUIDED when the companion computer stops its heartbeat |
+| `smart_battery_guard.lua` | Battery reserve warning that corrects for load sag, for LiPo and Li-ion packs |
+
+The scripts add to the ArduPilot failsafes. They do not replace them. Keep
+`FS_THR_ENABLE`, `FS_GCS_ENABLE`, `BATT_FS_LOW_ACT` and `BATT_FS_CRT_ACT` set.
+
+## Deploy
+
+1. Remove the SD card from the Pixhawk 6C, or use MAVFTP in the ground
+   station.
+2. Copy both `.lua` files to `/APM/scripts/` on the SD card.
+3. Set these parameters (they are in `params/x500_v2_base.param`):
+
+| Parameter | Value | Function |
+| --- | --- | --- |
+| `SCR_ENABLE` | 1 | Lua scripting on. Reboot after the change |
+| `SCR_HEAP_SIZE` | 204800 | Memory for the scripts, in bytes |
+| `SCR_VM_I_COUNT` | 10000 | Instructions for each script run |
+
+4. Reboot the autopilot.
+5. Make sure that these two messages show:
+
+```
+WDG: companion watchdog ready sys 1 comp 191
+SBG: battery guard ready, LiPo 4S
+```
+
+6. Load the parameter files a second time. The `WDG_` and `SBG_` parameters
+   exist only after the scripts have run one time.
+
+If a script has an error, the autopilot shows `Lua: Error: ...` with the file
+name and the line. `x500-preflight` reports a missing `WDG_ENABLE` or
+`SBG_ENABLE` as a failure.
+
+Each script uses one parameter table key (150 and 151). Do not run a second
+script that uses the same key.
+
+`companion_watchdog.lua` receives MAVLink messages (`mavlink:init(20, 1)`: a
+queue of 20 messages, 1 message ID). ArduPilot makes this receive buffer one
+time, for all scripts. If you add a different script that also calls
+`mavlink:init`, make sure that the first call asks for sufficient space.
+
+## companion_watchdog.lua
+
+The script reads each MAVLink HEARTBEAT that the autopilot receives. When the
+mode is GUIDED and no heartbeat from the companion arrives for longer than
+`WDG_TIMEOUT_MS`, the script changes the mode.
+
+| Condition | New mode | Message (severity) |
+| --- | --- | --- |
+| Companion lost, battery OK | `WDG_ACT_MODE` (LOITER) | `WDG: companion lost 1.5 s, GUIDED to LOITER` (warning) |
+| Companion lost, battery low | `WDG_LOWB_MODE` (LAND) | `WDG: companion lost 1.6 s, low batt, LAND` (critical) |
+| Companion never seen in this GUIDED entry | As above | `WDG: no companion heartbeat, GUIDED to LOITER` |
+| The first mode is refused | LAND | `WDG: companion lost 1.5 s, LOITER refused, LAND` (critical) |
+| Each mode is refused | Tries again each second | `WDG: mode change refused, retry every 1 s` (one time) |
+
+"Battery low" is one of these: a battery failsafe is active, the filtered
+voltage is at or below `BATT_LOW_VOLT`, or the remaining capacity is at or
+below `BATT_LOW_MAH`.
+
+Rules:
+
+- The script acts one time for each GUIDED entry. A mode change by the pilot
+  always has priority.
+- The watch starts again each time the mode becomes GUIDED. The companion
+  gets one full timeout from that moment.
+- The script does not put the vehicle back into GUIDED.
+- LOITER uses the throttle stick. Keep the stick in the centre in GUIDED.
+
+| Parameter | Default | Range | Function |
+| --- | --- | --- | --- |
+| `WDG_ENABLE` | 1 | 0 or 1 | 0: off. 1: on |
+| `WDG_SYSID` | 1 | 1 to 255 | MAVLink system ID of the companion heartbeat |
+| `WDG_COMPID` | 191 | 0 to 255 | Component ID of the companion. 191 is `MAV_COMP_ID_ONBOARD_COMPUTER`. 0 accepts each component of `WDG_SYSID` |
+| `WDG_TIMEOUT_MS` | 1500 | 500 to 10000 | Time without a heartbeat before the script acts, in ms. The minimum that the script uses is 200 |
+| `WDG_ACT_MODE` | 5 | mode number | Mode when the companion is lost. 5 is LOITER |
+| `WDG_LOWB_MODE` | 9 | mode number | Mode when the companion is lost and the battery is low. 9 is LAND |
+| `WDG_ARMED_ONLY` | 1 | 0 or 1 | 1: acts only when armed. 0: also acts when disarmed (bench test) |
+
+The companion must send a HEARTBEAT at 1 Hz or faster with system ID 1 and
+component ID 191 on TELEM2. A ground station heartbeat (system 255) does not
+count.
+
+Other messages: `WDG: watching companion, timeout 1500 ms` (GUIDED entered),
+`WDG: companion heartbeat back`, `WDG: internal error: ...`.
+
+## smart_battery_guard.lua
+
+Five times each second the script:
+
+1. Removes the load sag: resting voltage = measured voltage + current x pack
+   resistance.
+2. Converts the resting voltage of one cell to a state of charge with the
+   curve of the chemistry.
+3. Uses the lower value of the capacity count and the voltage result.
+4. Compares the present power with the hover power. A high load that
+   continues for 5 s increases the warning levels.
+5. Sends a message when a level is crossed for 2 s.
+
+Why two curves:
+
+| Chemistry | Curve | Use of the voltage |
+| --- | --- | --- |
+| LiPo (`SBG_CHEM,0`) | Flat from 3.87 to 3.73 V for each cell, then a sharp knee | On the flat part the voltage gives only an upper limit (60 percent). The capacity count does the work. Below 3.73 V the voltage is used |
+| Li-ion (`SBG_CHEM,1`) | Steep and almost linear from 4.2 to 3.0 V | The voltage is used across the full range |
+
+The same 14.60 V resting pack is 8 percent on the LiPo curve and 36 percent
+on the Li-ion curve (measured in SITL).
+
+| Message | Severity | Meaning |
+| --- | --- | --- |
+| `SBG: battery guard ready, LiPo 4S` | info | Script started. Shows chemistry and cell count |
+| `SBG: reserve warning 17%, rest 3.72 V/cell` | warning | Reserve at or below `SBG_WARN_PCT` |
+| `SBG: reserve CRITICAL 8%, rest 3.66 V/cell` | critical | Reserve at or below `SBG_CRIT_PCT` |
+| `SBG: cell 3.25 V under load, CRITICAL` | critical | Measured cell voltage below `SBG_FLOOR_MV` |
+| `SBG: sag 0.36 V/cell at 18 A, pack stressed` | warning | Sag for each cell above `SBG_SAG_MV` for 3 s |
+| `SBG: high load 137% of hover, reserve x1.37` | notice | Power above `SBG_WIND_PCT` of hover for 5 s. Levels are multiplied by the factor |
+| `SBG: load back to normal` | info | Load is normal again |
+| `SBG: reserve recovered 24%` | info | Reserve is 3 percent or more above the level |
+| `SBG: critical reserve, switching to RTL` | critical | Only with `SBG_ACTION` 1 or 2 |
+
+| Parameter | Default | Range | Function |
+| --- | --- | --- | --- |
+| `SBG_ENABLE` | 1 | 0 or 1 | 0: off. 1: on |
+| `SBG_CHEM` | 0 | 0 or 1 | 0: LiPo. 1: Li-ion. Selects the curve and the chemistry defaults |
+| `SBG_CELLS` | 4 | 1 to 12 | Cells in series |
+| `SBG_RES_MOHM` | 0 | 0 to 500 | Pack resistance with leads, in mOhm. 0 uses the estimate of the autopilot |
+| `SBG_WARN_PCT` | 20 | 5 to 60 | Reserve warning level, in percent |
+| `SBG_CRIT_PCT` | 10 | 2 to 40 | Reserve critical level, in percent |
+| `SBG_WIND_PCT` | 130 | 0 to 300 | Power in percent of hover that is a high load. 0: load tracking off. The level factor is the load ratio, 2.0 maximum |
+| `SBG_SAG_MV` | 0 | 0 to 1000 | Sag alert level for each cell, in mV. 0 uses the default: 300 LiPo, 500 Li-ion |
+| `SBG_FLOOR_MV` | 0 | 0 to 4000 | Lowest permitted cell voltage under load, in mV. 0 uses the default: 3300 LiPo, 2900 Li-ion |
+| `SBG_ACTION` | 0 | 0, 1, 2 | Action at critical in flight. 0: message only. 1: RTL, or LAND if RTL is refused. 2: LAND. One time for each flight. Never from RTL or LAND |
+| `SBG_REPEAT_S` | 30 | 5 to 300 | Time between repeats of an active alert, in s |
+| `SBG_TELEM` | 1 | 0 or 1 | 1: sends `SBG_PCT`, `SBG_VREST` and `SBG_LOAD` as NAMED_VALUE_FLOAT each second |
+
+Values in the battery files:
+
+| Parameter | Zeee 4S 3300 mAh LiPo | Auline 4S 4500 mAh Li-ion |
+| --- | --- | --- |
+| `SBG_CHEM` | 0 | 1 |
+| `SBG_CELLS` | 4 | 4 |
+| `SBG_RES_MOHM` | 28 | 72 |
+| `SBG_WARN_PCT` | 20 | 20 |
+| `SBG_CRIT_PCT` | 10 | 10 |
+
+`SBG_RES_MOHM` and the two curves are typical values. They were not measured
+on these packs. Compare the sag and the current in your first flight logs and
+adjust `SBG_RES_MOHM`. A value that is too low gives early warnings. A value
+that is too high gives late warnings.
+
+The capacity count is correct only if the pack is full at power-on and
+`BATT_CAPACITY` is correct.
+
+## Tests
+
+| Test | Command | What it proves |
+| --- | --- | --- |
+| Static, 12 cases | `pytest tests/test_lua_static.py` | Each autopilot binding that a script calls is in the list that was checked against `docs.lua` of the ArduPilot tree |
+| Logic, 81 cases | `pytest tests/test_lua_logic.py` | Each branch, in a Lua 5.3 runtime with stand-in autopilot bindings |
+| Live SITL | `python3 tools/verify_sitl.py lua_boot watchdog battery` | The scripts run in ArduCopter SITL with zero Lua errors and act in flight |
+
+The logic tests cover two layouts of the packed MAVLink message that
+`mavlink:receive_chan()` returns: the standard 4.7 layout (291 bytes, 1 byte
+system ID) and a layout with a 32 bit system ID (298 bytes or more). The SITL
+build that was used has the second layout. The standard layout was tested
+only in the logic tests, not on a 4.7.2 firmware.
+
+Transcripts of the SITL runs: `verification/sitl_lua_boot.txt`,
+`verification/sitl_watchdog.txt`, `verification/sitl_battery.txt`.

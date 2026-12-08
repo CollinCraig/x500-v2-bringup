@@ -1,0 +1,348 @@
+{
+  "params": {
+    "result": "PASS",
+    "assertions": 40,
+    "failed": 0,
+    "data": {
+      "combinations": [
+        {
+          "label": "base + auline + indoor",
+          "names": 165,
+          "verified": 165,
+          "wrong": [],
+          "absent_in_sitl": [],
+          "pass1_deferred": [
+            "MAV4_OPTIONS",
+            "SBG_ACTION",
+            "SBG_CELLS",
+            "SBG_CHEM",
+            "SBG_CRIT_PCT",
+            "SBG_ENABLE",
+            "SBG_RES_MOHM",
+            "SBG_WARN_PCT",
+            "WDG_ACT_MODE",
+            "WDG_ARMED_ONLY",
+            "WDG_COMPID",
+            "WDG_ENABLE",
+            "WDG_LOWB_MODE",
+            "WDG_SYSID",
+            "WDG_TIMEOUT_MS"
+          ]
+        },
+        {
+          "label": "base + auline + indoor + opendroneid",
+          "names": 171,
+          "verified": 171,
+          "wrong": [],
+          "absent_in_sitl": [],
+          "pass1_deferred": [
+            "MAV4_OPTIONS",
+            "SBG_ACTION",
+            "SBG_CELLS",
+            "SBG_CHEM",
+            "SBG_CRIT_PCT",
+            "SBG_ENABLE",
+            "SBG_RES_MOHM",
+            "SBG_WARN_PCT",
+            "WDG_ACT_MODE",
+            "WDG_ARMED_ONLY",
+            "WDG_COMPID",
+            "WDG_ENABLE",
+            "WDG_LOWB_MODE",
+            "WDG_SYSID",
+            "WDG_TIMEOUT_MS"
+          ]
+        },
+        {
+          "label": "base + auline + outdoor",
+          "names": 165,
+          "verified": 165,
+          "wrong": [],
+          "absent_in_sitl": [],
+          "pass1_deferred": [
+            "MAV4_OPTIONS",
+            "SBG_ACTION",
+            "SBG_CELLS",
+            "SBG_CHEM",
+            "SBG_CRIT_PCT",
+            "SBG_ENABLE",
+            "SBG_RES_MOHM",
+            "SBG_WARN_PCT",
+            "WDG_ACT_MODE",
+            "WDG_ARMED_ONLY",
+            "WDG_COMPID",
+            "WDG_ENABLE",
+            "WDG_LOWB_MODE",
+            "WDG_SYSID",
+            "WDG_TIMEOUT_MS"
+          ]
+        },
+        {
+          "label": "base + auline + outdoor + opendroneid",
+          "names": 171,
+          "verified": 171,
+          "wrong": [],
+          "absent_in_sitl": [],
+          "pass1_deferred": [
+            "MAV4_OPTIONS",
+            "SBG_ACTION",
+            "SBG_CELLS",
+            "SBG_CHEM",
+            "SBG_CRIT_PCT",
+            "SBG_ENABLE",
+            "SBG_RES_MOHM",
+            "SBG_WARN_PCT",
+            "WDG_ACT_MODE",
+            "WDG_ARMED_ONLY",
+            "WDG_COMPID",
+            "WDG_ENABLE",
+            "WDG_LOWB_MODE",
+            "WDG_SYSID",
+            "WDG_TIMEOUT_MS"
+          ]
+        },
+        {
+          "label": "base + zeee + indoor",
+          "names": 165,
+          "verified": 165,
+          "wrong": [],
+          "absent_in_sitl": [],
+          "pass1_deferred": [
+            "MAV4_OPTIONS",
+            "SBG_ACTION",
+            "SBG_CELLS",
+            "SBG_CHEM",
+            "SBG_CRIT_PCT",
+            "SBG_ENABLE",
+            "SBG_RES_MOHM",
+            "SBG_WARN_PCT",
+            "WDG_ACT_MODE",
+            "WDG_ARMED_ONLY",
+            "WDG_COMPID",
+            "WDG_ENABLE",
+            "WDG_LOWB_MODE",
+            "WDG_SYSID",
+            "WDG_TIMEOUT_MS"
+          ]
+        },
+        {
+          "label": "base + zeee + indoor + opendroneid",
+          "names": 171,
+          "verified": 171,
+          "wrong": [],
+          "absent_in_sitl": [],
+          "pass1_deferred": [
+            "MAV4_OPTIONS",
+            "SBG_ACTION",
+            "SBG_CELLS",
+            "SBG_CHEM",
+            "SBG_CRIT_PCT",
+            "SBG_ENABLE",
+            "SBG_RES_MOHM",
+            "SBG_WARN_PCT",
+            "WDG_ACT_MODE",
+            "WDG_ARMED_ONLY",
+            "WDG_COMPID",
+            "WDG_ENABLE",
+            "WDG_LOWB_MODE",
+            "WDG_SYSID",
+            "WDG_TIMEOUT_MS"
+          ]
+        },
+        {
+          "label": "base + zeee + outdoor",
+          "names": 165,
+          "verified": 165,
+          "wrong": [],
+          "absent_in_sitl": [],
+          "pass1_deferred": [
+            "MAV4_OPTIONS",
+            "SBG_ACTION",
+            "SBG_CELLS",
+            "SBG_CHEM",
+            "SBG_CRIT_PCT",
+            "SBG_ENABLE",
+            "SBG_RES_MOHM",
+            "SBG_WARN_PCT",
+            "WDG_ACT_MODE",
+            "WDG_ARMED_ONLY",
+            "WDG_COMPID",
+            "WDG_ENABLE",
+            "WDG_LOWB_MODE",
+            "WDG_SYSID",
+            "WDG_TIMEOUT_MS"
+          ]
+        },
+        {
+          "label": "base + zeee + outdoor + opendroneid",
+          "names": 171,
+          "verified": 171,
+          "wrong": [],
+          "absent_in_sitl": [],
+          "pass1_deferred": [
+            "MAV4_OPTIONS",
+            "SBG_ACTION",
+            "SBG_CELLS",
+            "SBG_CHEM",
+            "SBG_CRIT_PCT",
+            "SBG_ENABLE",
+            "SBG_RES_MOHM",
+            "SBG_WARN_PCT",
+            "WDG_ACT_MODE",
+            "WDG_ARMED_ONLY",
+            "WDG_COMPID",
+            "WDG_ENABLE",
+            "WDG_LOWB_MODE",
+            "WDG_SYSID",
+            "WDG_TIMEOUT_MS"
+          ]
+        }
+      ],
+      "sitl_version": "ArduCopter V4.8.0-dev (44d4d68b)",
+      "absent_in_sitl_union": []
+    }
+  },
+  "lua_boot": {
+    "result": "PASS",
+    "assertions": 7,
+    "failed": 0,
+    "data": {}
+  },
+  "watchdog": {
+    "result": "PASS",
+    "assertions": 19,
+    "failed": 0,
+    "data": {
+      "loiter_latency_s": 1.59,
+      "loiter_text": "WDG: companion lost 1.6 s, GUIDED to LOITER",
+      "land_latency_s": 1.57,
+      "land_text": "WDG: companion lost 1.6 s, low batt, LAND"
+    }
+  },
+  "battery": {
+    "result": "PASS",
+    "assertions": 32,
+    "failed": 0,
+    "data": {
+      "lipo": {
+        "steps": [
+          {
+            "resting_v": 16.6,
+            "measured_v": 16.14,
+            "amps": 16.4,
+            "vrest_cell": 4.15,
+            "pct": 95.0,
+            "expected": "none",
+            "texts": []
+          },
+          {
+            "resting_v": 15.4,
+            "measured_v": 14.9,
+            "amps": 17.8,
+            "vrest_cell": 3.855,
+            "pct": 60.0,
+            "expected": "none",
+            "texts": []
+          },
+          {
+            "resting_v": 14.84,
+            "measured_v": 14.32,
+            "amps": 18.5,
+            "vrest_cell": 3.713,
+            "pct": 15.7,
+            "expected": "warning",
+            "texts": [
+              "SBG: reserve warning 17%, rest 3.72 V/cell"
+            ]
+          },
+          {
+            "resting_v": 14.6,
+            "measured_v": 14.07,
+            "amps": 18.8,
+            "vrest_cell": 3.651,
+            "pct": 7.6,
+            "expected": "critical",
+            "texts": [
+              "SBG: reserve CRITICAL 8%, rest 3.66 V/cell"
+            ]
+          }
+        ],
+        "high_load_text": "SBG: high load 137% of hover, reserve x1.37"
+      },
+      "liion": {
+        "steps": [
+          {
+            "resting_v": 16.6,
+            "measured_v": 15.36,
+            "amps": 17.2,
+            "vrest_cell": 4.15,
+            "pct": 95.5,
+            "expected": "none",
+            "texts": []
+          },
+          {
+            "resting_v": 14.6,
+            "measured_v": 13.15,
+            "amps": 20.2,
+            "vrest_cell": 3.659,
+            "pct": 36.2,
+            "expected": "none",
+            "texts": []
+          },
+          {
+            "resting_v": 13.9,
+            "measured_v": 12.36,
+            "amps": 21.4,
+            "vrest_cell": 3.478,
+            "pct": 13.5,
+            "expected": "warning",
+            "texts": [
+              "SBG: reserve warning 15%, rest 3.50 V/cell"
+            ]
+          },
+          {
+            "resting_v": 13.5,
+            "measured_v": 11.89,
+            "amps": 22.3,
+            "vrest_cell": 3.377,
+            "pct": 7.1,
+            "expected": "critical",
+            "texts": [
+              "SBG: reserve CRITICAL 8%, rest 3.40 V/cell"
+            ]
+          }
+        ],
+        "high_load_text": "SBG: high load 137% of hover, reserve x1.37"
+      }
+    }
+  },
+  "indoor": {
+    "result": "PASS",
+    "assertions": 6,
+    "failed": 0,
+    "data": {
+      "peak_m": 2.4,
+      "limit_m": 2.5,
+      "drift_m": 0.19
+    }
+  },
+  "preflight": {
+    "result": "PASS",
+    "assertions": 22,
+    "failed": 0,
+    "data": {
+      "pass_counts": {
+        "PASS": 11,
+        "WARN": 2,
+        "FAIL": 0,
+        "SKIP": 0
+      },
+      "fail_counts": {
+        "PASS": 7,
+        "WARN": 1,
+        "FAIL": 4,
+        "SKIP": 0
+      }
+    }
+  }
+}

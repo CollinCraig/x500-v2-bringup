@@ -1,0 +1,13 @@
+# sitl_bench_overrides.param
+# SIMULATOR ONLY. Never load this file on the aircraft.
+# The SITL analog battery inputs are on pins 13 and 12 with fixed scale factors,
+# and the simulated airframe is set to a 4S, 2.0 kg, 0.5 m quad.
+BATT_VOLT_PIN,13
+BATT_CURR_PIN,12
+BATT_VOLT_MULT,10.1
+BATT_AMP_PERVLT,17
+SIM_FRM_BAT_VOLT,16.8
+SIM_FRM_REF_VOLT,15.6
+SIM_FRM_REF_AMP,17
+SIM_FRM_MASS,2.0
+SIM_FRM_DIAG_SZ,0.5

@@ -1,0 +1,118 @@
+scenario: preflight
+result: PASS (22 of 22 assertions passed)
+
+[   0.00] === scenario preflight ===
+[  34.48] profile [x500_v2_base.param, battery_zeee_4s_3300_lipo.param, env_outdoor_dbrca.param, opendroneid_template.param, sitl_bench_overrides.param] pass 1: 208 set, 16 not yet present; pass 2: 224 set, 0 missing, 0 mismatched
+[  39.97] fake MTF-01P feeding DISTANCE_SENSOR and OPTICAL_FLOW (MAVLink 1) into SERIAL4; RNGFND1_TYPE 10 and FLOW_TYPE 5 as in the profile
+[  80.01] $ python3 -m preflight_cli --connect tcp:127.0.0.1:5762 --battery zeee --env outdoor --opendroneid --extra-overlay tests/sitl/sitl_bench_overrides.param --sitl --out-dir <tmp>
+[ 103.60]     | x500-preflight 0.1.0: zeee battery, outdoor environment, mode sitl
+[ 103.60]     | profile: x500_v2_base.param, battery_zeee_4s_3300_lipo.param, env_outdoor_dbrca.param, opendroneid_template.param, sitl_bench_overrides.param (176 parameters)
+[ 103.60]     | connecting to tcp:127.0.0.1:5762 ...
+[ 103.60]     | [WARN] Firmware (AUTOPILOT_VERSION): ArduCopter 4.8.0-dev (44d4d68b)
+[ 103.60]     |          firmware is 4.8.0-dev; the profiles are written for 4.7.x names
+[ 103.60]     | reading parameters ...
+[ 103.60]     | [PASS] Parameters against the selected profile: 176 of 176 profile parameters match
+[ 103.60]     | [PASS] Calibration state: accelerometer, compass and radio calibration values are set
+[ 103.60]     | [PASS] MTF-01P rangefinder (DISTANCE_SENSOR): 10 messages, facing down, 59 to 59 cm
+[ 103.60]     | [PASS] MTF-01P optical flow (OPTICAL_FLOW / OPTICAL_FLOW_RAD): 10 OPTICAL_FLOW messages, quality 180 to 180
+[ 103.60]     | [PASS] ELRS RC link (RC_CHANNELS): RC override input on 8 channels (simulator)
+[ 103.60]     |          simulator: channel values come from MAVLink RC overrides, there is no receiver
+[ 103.60]     | [PASS] RC switches: arm, 6 flight modes, Motor Emergency Stop, EKF source: 13 of 13 switch positions verified
+[ 103.60]     | [PASS] RC loss detection (transmitter off): RC loss detected and recovered
+[ 103.60]     | [PASS] EKF status (EKF_STATUS_REPORT): flags: attitude, velocity_horiz, velocity_vert, pos_horiz_rel, pos_horiz_abs, pos_vert_abs, pos_vert_agl, pred_pos_horiz_rel, pred_pos_horiz_abs
+[ 103.60]     | [WARN] Pre-arm readiness (SYS_STATUS + STATUSTEXT): ready except for the hardware safety switch
+[ 103.60]     |          PreArm: Safety Switch
+[ 103.60]     |          only the safety switch blocks arming: expected on the bench. Press it at the flight line only
+[ 103.60]     | [PASS] Geofence: enabled 1, type 7, radius 60 m, altitude 35 m
+[ 103.60]     | [PASS] Failsafe configuration: radio, ground station, EKF, battery and script failsafes are set
+[ 103.60]     | [PASS] Battery voltage (SYS_STATUS): 16.70 V (4.17 V per cell)
+[ 103.60]     | 
+[ 103.60]     | verdict: PASS
+[ 103.60]     | report:  <out-dir>/bench-signoff-20261208T055501Z-zeee-outdoor.md
+[ 103.60]     |          <out-dir>/bench-signoff-20261208T055501Z-zeee-outdoor.json
+[ 103.60] exit code 0; reports written: ['bench-signoff-20261208T055501Z-zeee-outdoor.md', 'bench-signoff-20261208T055501Z-zeee-outdoor.json']
+[ 103.61] ASSERT PASS: preflight CLI exit code 0 (PASS) against live SITL, got 0
+[ 103.61] ASSERT PASS: JSON report verdict is PASS
+[ 103.61] ASSERT PASS: check firmware: WARN
+[ 103.61] ASSERT PASS: check params: PASS
+[ 103.61] ASSERT PASS: check mtf_range: PASS
+[ 103.61] ASSERT PASS: check mtf_flow: PASS
+[ 103.61] ASSERT PASS: check rc_link: PASS
+[ 103.61] ASSERT PASS: check rc_switches: PASS
+[ 103.61] ASSERT PASS: check rc_loss: PASS
+[ 103.61] ASSERT PASS: check ekf: PASS
+[ 103.61] ASSERT PASS: check prearm: WARN
+[ 103.61] ASSERT PASS: check fence: PASS
+[ 103.61] ASSERT PASS: check failsafes: PASS
+[ 103.61] ASSERT PASS: check battery: PASS
+[ 103.61] ASSERT PASS: all 16 switch steps PASS (arm, 6 modes, emergency stop, EKF source)
+[ 103.61] ASSERT PASS: report is marked as not valid for a flight sign-off (simulator)
+[ 103.63] fault injection: FENCE_RADIUS set to 80 on the vehicle, fake MTF-01P stopped
+[ 109.64] $ python3 -m preflight_cli --connect tcp:127.0.0.1:5762 --battery zeee --env outdoor --opendroneid --extra-overlay tests/sitl/sitl_bench_overrides.param --sitl --skip-rc-loss --out-dir <tmp>
+[ 139.10]     | x500-preflight 0.1.0: zeee battery, outdoor environment, mode sitl
+[ 139.10]     | profile: x500_v2_base.param, battery_zeee_4s_3300_lipo.param, env_outdoor_dbrca.param, opendroneid_template.param, sitl_bench_overrides.param (176 parameters)
+[ 139.10]     | connecting to tcp:127.0.0.1:5762 ...
+[ 139.10]     | [WARN] Firmware (AUTOPILOT_VERSION): ArduCopter 4.8.0-dev (44d4d68b)
+[ 139.10]     |          firmware is 4.8.0-dev; the profiles are written for 4.7.x names
+[ 139.10]     | reading parameters ...
+[ 139.10]     | [FAIL] Parameters against the selected profile: 1 different, 0 missing, of 176 profile parameters
+[ 139.10]     |          FENCE_RADIUS: vehicle 80, profile 60 (env_outdoor_dbrca.param)
+[ 139.10]     | [PASS] Calibration state: accelerometer, compass and radio calibration values are set
+[ 139.10]     | [FAIL] MTF-01P rangefinder (DISTANCE_SENSOR): 0 DISTANCE_SENSOR message(s), need 3
+[ 139.10]     |          check carrier power, J5 shunts 3-5 and 4-6, the J6 to GPS2 lead, SERIAL4_PROTOCOL 1, RNGFND1_TYPE 10
+[ 139.10]     | [FAIL] MTF-01P optical flow (OPTICAL_FLOW / OPTICAL_FLOW_RAD): 0 optical flow message(s), need 3
+[ 139.10]     |          check FLOW_TYPE 5, SERIAL4_PROTOCOL 1 and the sensor output protocol (MAVLink, ArduPilot)
+[ 139.10]     | [PASS] ELRS RC link (RC_CHANNELS): RC override input on 8 channels (simulator)
+[ 139.10]     |          simulator: channel values come from MAVLink RC overrides, there is no receiver
+[ 139.10]     | [PASS] RC switches: arm, 6 flight modes, Motor Emergency Stop, EKF source: 13 of 13 switch positions verified
+[ 139.10]     | [PASS] EKF status (EKF_STATUS_REPORT): flags: attitude, velocity_horiz, velocity_vert, pos_horiz_rel, pos_horiz_abs, pos_vert_abs, pred_pos_horiz_rel, pred_pos_horiz_abs
+[ 139.10]     | [FAIL] Pre-arm readiness (SYS_STATUS + STATUSTEXT): 2 unhealthy sensor(s), 1 pre-arm message(s)
+[ 139.10]     |          unhealthy: optical flow
+[ 139.10]     |          unhealthy: rangefinder
+[ 139.10]     |          PreArm: Rangefinder 1: No Data
+[ 139.10]     |          PreArm: Safety Switch
+[ 139.10]     | [PASS] Geofence: enabled 1, type 7, radius 80 m, altitude 35 m
+[ 139.10]     | [PASS] Failsafe configuration: radio, ground station, EKF, battery and script failsafes are set
+[ 139.10]     | [PASS] Battery voltage (SYS_STATUS): 16.70 V (4.17 V per cell)
+[ 139.10]     | 
+[ 139.10]     | verdict: FAIL
+[ 139.10]     | report:  <out-dir>/bench-signoff-20261208T055531Z-zeee-outdoor.md
+[ 139.10]     |          <out-dir>/bench-signoff-20261208T055531Z-zeee-outdoor.json
+[ 139.10] exit code 1; reports written: ['bench-signoff-20261208T055531Z-zeee-outdoor.md', 'bench-signoff-20261208T055531Z-zeee-outdoor.json']
+[ 139.12] ASSERT PASS: preflight CLI exit code 1 (FAIL) with the faults, got 1
+[ 139.12] ASSERT PASS: params check FAILS and names FENCE_RADIUS
+[ 139.12] ASSERT PASS: rangefinder check FAILS without DISTANCE_SENSOR
+[ 139.12] ASSERT PASS: optical flow check FAILS without OPTICAL_FLOW
+[ 145.14] $ python3 -m preflight_cli --connect tcp:127.0.0.1:5762 --battery zeee --env outdoor --opendroneid --extra-overlay tests/sitl/sitl_bench_overrides.param --non-interactive --out-dir <tmp>
+[ 154.51]     | x500-preflight 0.1.0: zeee battery, outdoor environment, mode non-interactive
+[ 154.51]     | profile: x500_v2_base.param, battery_zeee_4s_3300_lipo.param, env_outdoor_dbrca.param, opendroneid_template.param, sitl_bench_overrides.param (176 parameters)
+[ 154.51]     | connecting to tcp:127.0.0.1:5762 ...
+[ 154.51]     | [WARN] Firmware (AUTOPILOT_VERSION): ArduCopter 4.8.0-dev (44d4d68b)
+[ 154.51]     |          firmware is 4.8.0-dev; the profiles are written for 4.7.x names
+[ 154.51]     | reading parameters ...
+[ 154.51]     | [PASS] Parameters against the selected profile: 176 of 176 profile parameters match
+[ 154.51]     | [PASS] Calibration state: accelerometer, compass and radio calibration values are set
+[ 154.51]     | [PASS] MTF-01P rangefinder (DISTANCE_SENSOR): 10 messages, facing down, 59 to 59 cm
+[ 154.51]     | [PASS] MTF-01P optical flow (OPTICAL_FLOW / OPTICAL_FLOW_RAD): 10 OPTICAL_FLOW messages, quality 180 to 180
+[ 154.51]     | [WARN] ELRS RC link (RC_CHANNELS): RC override input on 8 channels, no receiver input
+[ 154.51]     |          channel count is 0: the values come from MAVLink RC overrides, not from the receiver
+[ 154.51]     | [SKIP] RC switches: arm, 6 flight modes, Motor Emergency Stop, EKF source: mapping correct, transitions not tested
+[ 154.51]     |          CH5 (arm): 1000 us, position low
+[ 154.51]     |          CH7 (emergency stop): 1000 us, position low
+[ 154.51]     |          CH8 (EKF source): 1000 us, position low
+[ 154.51]     |          CH6 (flight mode): 1165 us, position 1
+[ 154.51]     |          switch transitions were not tested: run again with --interactive
+[ 154.51]     | [PASS] EKF status (EKF_STATUS_REPORT): flags: attitude, velocity_horiz, velocity_vert, pos_horiz_rel, pos_horiz_abs, pos_vert_abs, pos_vert_agl, pred_pos_horiz_rel, pred_pos_horiz_abs
+[ 154.51]     | [WARN] Pre-arm readiness (SYS_STATUS + STATUSTEXT): ready except for the hardware safety switch
+[ 154.51]     |          PreArm: Safety Switch
+[ 154.51]     |          only the safety switch blocks arming: expected on the bench. Press it at the flight line only
+[ 154.51]     | [PASS] Geofence: enabled 1, type 7, radius 60 m, altitude 35 m
+[ 154.51]     | [PASS] Failsafe configuration: radio, ground station, EKF, battery and script failsafes are set
+[ 154.51]     | [PASS] Battery voltage (SYS_STATUS): 16.70 V (4.17 V per cell)
+[ 154.51]     | 
+[ 154.51]     | verdict: INCOMPLETE
+[ 154.51]     | report:  <out-dir>/bench-signoff-20261208T055606Z-zeee-outdoor.md
+[ 154.51]     |          <out-dir>/bench-signoff-20261208T055606Z-zeee-outdoor.json
+[ 154.51] exit code 2; reports written: ['bench-signoff-20261208T055606Z-zeee-outdoor.md', 'bench-signoff-20261208T055606Z-zeee-outdoor.json']
+[ 154.52] ASSERT PASS: --non-interactive exit code 2 (INCOMPLETE: switch transitions not tested), got 2
+[ 154.52] ASSERT PASS: switch transitions reported as NOT DONE in non-interactive mode

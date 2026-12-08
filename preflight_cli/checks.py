@@ -1,0 +1,532 @@
+"""Check evaluators. Each takes plain values (already decoded from MAVLink)
+and returns a CheckResult, so every rule can be unit tested without a vehicle.
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+from typing import Mapping, Sequence
+
+from .params import ParamDiff
+
+PASS = "PASS"
+WARN = "WARN"
+FAIL = "FAIL"
+SKIP = "SKIP"
+
+# MAV_SENSOR_ROTATION_PITCH_270: facing down
+ROTATION_DOWN = 25
+
+EKF_FLAGS = {
+    "attitude": 1,
+    "velocity_horiz": 2,
+    "velocity_vert": 4,
+    "pos_horiz_rel": 8,
+    "pos_horiz_abs": 16,
+    "pos_vert_abs": 32,
+    "pos_vert_agl": 64,
+    "const_pos_mode": 128,
+    "pred_pos_horiz_rel": 256,
+    "pred_pos_horiz_abs": 512,
+    "uninitialized": 1024,
+    "gps_glitching": 32768,
+}
+
+SYS_STATUS_BITS = {
+    0x01: "gyro",
+    0x02: "accelerometer",
+    0x04: "compass",
+    0x08: "barometer",
+    0x20: "GPS",
+    0x40: "optical flow",
+    0x100: "rangefinder",
+    0x10000: "RC receiver",
+    0x200000: "AHRS",
+    0x1000000: "logging",
+    0x2000000: "battery",
+    0x100000: "geofence",
+    0x10000000: "pre-arm check",
+}
+SYS_STATUS_PREARM = 0x10000000
+SYS_STATUS_RC = 0x10000
+
+SAFETY_SWITCH_TEXT = "safety switch"
+
+
+@dataclass
+class CheckResult:
+    id: str
+    title: str
+    status: str
+    summary: str
+    details: list[str] = field(default_factory=list)
+    data: dict = field(default_factory=dict)
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+def worst(statuses: Sequence[str]) -> str:
+    for level in (FAIL, SKIP, WARN):
+        if level in statuses:
+            return level
+    return PASS
+
+
+# ---------------------------------------------------------------------------
+# firmware
+# ---------------------------------------------------------------------------
+
+
+def decode_flight_sw_version(value: int) -> tuple[int, int, int, int]:
+    return (value >> 24) & 0xFF, (value >> 16) & 0xFF, (value >> 8) & 0xFF, value & 0xFF
+
+
+FW_TYPE_NAMES = {0: "dev", 64: "alpha", 128: "beta", 192: "rc", 255: "official"}
+
+
+def check_firmware(
+    heartbeat_type: int | None,
+    heartbeat_autopilot: int | None,
+    flight_sw_version: int | None,
+    git_hash: str = "",
+    expect_major_minor: tuple[int, int] = (4, 7),
+) -> CheckResult:
+    title = "Firmware (AUTOPILOT_VERSION)"
+    if heartbeat_type is None:
+        return CheckResult("firmware", title, FAIL, "no autopilot HEARTBEAT")
+    details = []
+    statuses = []
+    # MAV_AUTOPILOT_ARDUPILOTMEGA = 3, MAV_TYPE_QUADROTOR = 2
+    if heartbeat_autopilot != 3:
+        statuses.append(FAIL)
+        details.append(f"autopilot type {heartbeat_autopilot} is not ArduPilot (3)")
+    if heartbeat_type != 2:
+        statuses.append(FAIL)
+        details.append(f"vehicle type {heartbeat_type} is not a quadrotor (2)")
+    if flight_sw_version is None:
+        statuses.append(FAIL)
+        details.append("no AUTOPILOT_VERSION answer")
+        return CheckResult("firmware", title, worst(statuses), "firmware version unknown", details)
+    major, minor, patch, fw_type = decode_flight_sw_version(flight_sw_version)
+    version = f"{major}.{minor}.{patch}-{FW_TYPE_NAMES.get(fw_type, fw_type)}"
+    data = {"version": version, "git_hash": git_hash, "major": major, "minor": minor, "patch": patch}
+    if (major, minor) != expect_major_minor:
+        statuses.append(WARN)
+        details.append(
+            f"firmware is {version}; the profiles are written for {expect_major_minor[0]}.{expect_major_minor[1]}.x names"
+        )
+    summary = f"ArduCopter {version}" + (f" ({git_hash})" if git_hash else "")
+    return CheckResult("firmware", title, worst(statuses), summary, details, data)
+
+
+# ---------------------------------------------------------------------------
+# parameters
+# ---------------------------------------------------------------------------
+
+
+def check_params(
+    diffs: Sequence[ParamDiff],
+    expected_count: int,
+    vehicle_count: int,
+    script_param_names: Sequence[str] = (),
+) -> CheckResult:
+    title = "Parameters against the selected profile"
+    data = {
+        "expected": expected_count,
+        "vehicle_total": vehicle_count,
+        "mismatched": [
+            {"name": d.name, "expected": d.expected, "actual": d.actual, "file": d.source} for d in diffs
+        ],
+    }
+    if not diffs:
+        return CheckResult(
+            "params", title, PASS, f"{expected_count} of {expected_count} profile parameters match", data=data
+        )
+    details = []
+    missing = [d for d in diffs if d.missing]
+    wrong = [d for d in diffs if not d.missing]
+    for d in wrong:
+        details.append(f"{d.name}: vehicle {d.actual:g}, profile {d.expected:g} ({d.source})")
+    for d in missing:
+        details.append(f"{d.name}: not on the vehicle, profile {d.expected:g} ({d.source})")
+    missing_names = {d.name for d in missing}
+    if any(name.startswith("DID_") for name in missing_names):
+        details.append("DID_* missing: this firmware has no OpenDroneID support (docs/04)")
+    if missing_names & set(script_param_names):
+        details.append(
+            "script parameters missing: check SCR_ENABLE, the files in /APM/scripts/, reboot, then load the profile again"
+        )
+    summary = f"{len(wrong)} different, {len(missing)} missing, of {expected_count} profile parameters"
+    return CheckResult("params", title, FAIL, summary, details, data)
+
+
+def check_calibration(params: Mapping[str, float]) -> CheckResult:
+    """Calibration results never come from a profile file. Flag the ones that
+    still have their untouched default."""
+    title = "Calibration state"
+    details = []
+    if all(params.get(f"INS_ACCOFFS_{axis}", 0.0) == 0.0 for axis in "XYZ"):
+        details.append("accelerometer offsets are all zero: accelerometer not calibrated")
+    if params.get("COMPASS_ENABLE", 1) and all(params.get(f"COMPASS_OFS_{axis}", 0.0) == 0.0 for axis in "XYZ"):
+        details.append("compass offsets are all zero: compass not calibrated")
+    for channel in (1, 2, 3, 4):
+        if params.get(f"RC{channel}_MIN") == 1100 and params.get(f"RC{channel}_MAX") == 1900:
+            details.append("RC1 to RC4 MIN/MAX are the defaults 1100/1900: radio not calibrated")
+            break
+    if details:
+        return CheckResult("calibration", title, WARN, f"{len(details)} calibration item(s) look untouched", details)
+    return CheckResult("calibration", title, PASS, "accelerometer, compass and radio calibration values are set")
+
+
+# ---------------------------------------------------------------------------
+# MTF-01P
+# ---------------------------------------------------------------------------
+
+
+def check_rangefinder(
+    samples: Sequence[Mapping[str, float]],
+    expect_min_cm: float,
+    expect_max_cm: float,
+    min_samples: int = 3,
+) -> CheckResult:
+    """samples: DISTANCE_SENSOR fields (orientation, min_distance,
+    max_distance, current_distance), all distances in centimetres."""
+    title = "MTF-01P rangefinder (DISTANCE_SENSOR)"
+    if len(samples) < min_samples:
+        return CheckResult(
+            "mtf_range", title, FAIL, f"{len(samples)} DISTANCE_SENSOR message(s), need {min_samples}",
+            ["check carrier power, J5 shunts 3-5 and 4-6, the J6 to GPS2 lead, SERIAL4_PROTOCOL 1, RNGFND1_TYPE 10"],
+        )
+    down = [s for s in samples if int(s["orientation"]) == ROTATION_DOWN]
+    if len(down) < min_samples:
+        return CheckResult(
+            "mtf_range", title, FAIL,
+            f"no downward sensor: orientations seen {sorted({int(s['orientation']) for s in samples})}, need {ROTATION_DOWN}",
+        )
+    last = down[-1]
+    distances = [s["current_distance"] for s in down]
+    data = {
+        "samples": len(down),
+        "min_cm": last["min_distance"],
+        "max_cm": last["max_distance"],
+        "distance_cm_min": min(distances),
+        "distance_cm_max": max(distances),
+    }
+    details = []
+    statuses = []
+    if abs(last["min_distance"] - expect_min_cm) > 1 or abs(last["max_distance"] - expect_max_cm) > 1:
+        # The driver reports the tighter of the profile limits and the limits
+        # that the sensor itself sends, so a difference is not an error.
+        statuses.append(WARN)
+        details.append(
+            f"reported limits {last['min_distance']:g} to {last['max_distance']:g} cm, "
+            f"profile {expect_min_cm:g} to {expect_max_cm:g} cm"
+        )
+    in_range = [d for d in distances if expect_min_cm <= d <= expect_max_cm]
+    if not in_range:
+        statuses.append(FAIL)
+        details.append(
+            f"no reading inside {expect_min_cm:g} to {expect_max_cm:g} cm (seen {min(distances):g} to {max(distances):g} cm): "
+            "hold the vehicle 0.3 to 1 m above the floor"
+        )
+    summary = f"{len(down)} messages, facing down, {min(distances):g} to {max(distances):g} cm"
+    return CheckResult("mtf_range", title, worst(statuses), summary, details, data)
+
+
+def check_optical_flow(qualities: Sequence[int], message_name: str, min_samples: int = 3) -> CheckResult:
+    title = "MTF-01P optical flow (OPTICAL_FLOW / OPTICAL_FLOW_RAD)"
+    if len(qualities) < min_samples:
+        return CheckResult(
+            "mtf_flow", title, FAIL, f"{len(qualities)} optical flow message(s), need {min_samples}",
+            ["check FLOW_TYPE 5, SERIAL4_PROTOCOL 1 and the sensor output protocol (MAVLink, ArduPilot)"],
+        )
+    data = {"samples": len(qualities), "quality_min": min(qualities), "quality_max": max(qualities), "message": message_name}
+    summary = f"{len(qualities)} {message_name} messages, quality {min(qualities)} to {max(qualities)}"
+    if max(qualities) == 0:
+        return CheckResult(
+            "mtf_flow", title, WARN, summary,
+            ["quality is 0: point the sensor at a textured, well lit surface 0.3 to 1 m away and run again"], data,
+        )
+    return CheckResult("mtf_flow", title, PASS, summary, data=data)
+
+
+# ---------------------------------------------------------------------------
+# RC link
+# ---------------------------------------------------------------------------
+
+
+def rc_input_present(chancount: int | None, channels: Mapping[int, int]) -> bool:
+    """A receiver reports its channel count. MAVLink RC overrides (a
+    simulator, or a ground station joystick) leave the count at 0 and fill
+    the channel values only."""
+    if chancount:
+        return True
+    return sum(1 for pwm in channels.values() if pwm) >= 8
+
+
+def check_rc_link(
+    chancount: int | None, rssi: int | None, channels: Mapping[int, int], override: bool = False
+) -> CheckResult:
+    title = "ELRS RC link (RC_CHANNELS)"
+    if not rc_input_present(chancount, channels):
+        return CheckResult(
+            "rc_link", title, FAIL, "no RC input",
+            ["transmitter on? receiver bound? SERIAL5_PROTOCOL 23, RC_PROTOCOLS 512, receiver on TELEM3"],
+        )
+    details = []
+    statuses = []
+    if not chancount and override:
+        details.append("simulator: channel values come from MAVLink RC overrides, there is no receiver")
+    elif not chancount:
+        statuses.append(WARN)
+        details.append("channel count is 0: the values come from MAVLink RC overrides, not from the receiver")
+    elif chancount < 8:
+        statuses.append(FAIL)
+        details.append(f"{chancount} channels, need 8")
+    for channel in (1, 2, 4):
+        pwm = channels.get(channel)
+        if pwm is None or abs(pwm - 1500) > 60:
+            statuses.append(WARN)
+            details.append(f"CH{channel} is {pwm} us with the stick released, expected about 1500")
+    throttle = channels.get(3)
+    if throttle is None or throttle > 1100:
+        statuses.append(WARN)
+        details.append(f"CH3 (throttle) is {throttle} us, expected the stick at the bottom")
+    data = {"chancount": chancount, "rssi": rssi, "channels": {str(k): v for k, v in sorted(channels.items())}}
+    data["source"] = "receiver" if chancount else "mavlink_override"
+    if chancount:
+        summary = f"{chancount} channels, RSSI {rssi}"
+    else:
+        summary = "RC override input on 8 channels" + (" (simulator)" if override else ", no receiver input")
+    return CheckResult("rc_link", title, worst(statuses), summary, details, data)
+
+
+# ---------------------------------------------------------------------------
+# EKF
+# ---------------------------------------------------------------------------
+
+
+def decode_ekf_flags(flags: int) -> list[str]:
+    return [name for name, bit in EKF_FLAGS.items() if flags & bit]
+
+
+def check_ekf(
+    flags: int | None,
+    variances: Mapping[str, float],
+    env: str,
+    threshold: float = 0.8,
+    allow_no_gps: bool = False,
+) -> CheckResult:
+    """env is "outdoor" (GPS position needed) or "indoor" (relative position
+    from optical flow is enough)."""
+    title = "EKF status (EKF_STATUS_REPORT)"
+    if flags is None:
+        return CheckResult("ekf", title, FAIL, "no EKF_STATUS_REPORT")
+    set_flags = decode_ekf_flags(flags)
+    data = {"flags": flags, "flag_names": set_flags, "variances": dict(variances), "env": env}
+    details = []
+    statuses = []
+    required = ["attitude", "pos_vert_abs"]
+    for name in required:
+        if name not in set_flags:
+            statuses.append(FAIL)
+            details.append(f"flag {name} is not set")
+    if "uninitialized" in set_flags:
+        statuses.append(FAIL)
+        details.append("EKF is uninitialized")
+    if "gps_glitching" in set_flags:
+        statuses.append(FAIL)
+        details.append("EKF reports GPS glitching")
+    if env == "outdoor":
+        has_position = "pos_horiz_abs" in set_flags or "pred_pos_horiz_abs" in set_flags
+        if not has_position:
+            if allow_no_gps:
+                statuses.append(SKIP)
+                details.append("no absolute position (no GPS fix on the bench): repeat at the flight line")
+            else:
+                statuses.append(FAIL)
+                details.append("no absolute horizontal position: wait for the GPS fix (12 satellites, HDOP under 1.0)")
+    else:
+        has_position = "pos_horiz_rel" in set_flags or "pred_pos_horiz_rel" in set_flags
+        if not has_position:
+            statuses.append(FAIL)
+            details.append("no relative horizontal position from optical flow: check the floor texture and light")
+    for name, value in variances.items():
+        if value >= threshold:
+            statuses.append(FAIL)
+            details.append(f"{name} variance {value:.2f} is at or above FS_EKF_THRESH {threshold:g}")
+        elif value >= 0.5:
+            statuses.append(WARN)
+            details.append(f"{name} variance {value:.2f} is above 0.5")
+    summary = "flags: " + ", ".join(set_flags)
+    return CheckResult("ekf", title, worst(statuses), summary, details, data)
+
+
+# ---------------------------------------------------------------------------
+# pre-arm
+# ---------------------------------------------------------------------------
+
+
+def unhealthy_sensors(present: int, enabled: int, health: int) -> list[str]:
+    bad = []
+    for bit, name in SYS_STATUS_BITS.items():
+        if present & bit and enabled & bit and not health & bit:
+            bad.append(name)
+    return bad
+
+
+def check_prearm(
+    present: int | None,
+    enabled: int | None,
+    health: int | None,
+    prearm_texts: Sequence[str],
+) -> CheckResult:
+    title = "Pre-arm readiness (SYS_STATUS + STATUSTEXT)"
+    if present is None or enabled is None or health is None:
+        return CheckResult("prearm", title, FAIL, "no SYS_STATUS")
+    bad = unhealthy_sensors(present, enabled, health)
+    unique_texts = sorted(set(prearm_texts))
+    data = {"unhealthy": bad, "prearm_texts": unique_texts}
+    real_texts = [t for t in unique_texts if SAFETY_SWITCH_TEXT not in t.lower()]
+    safety_only = bool(unique_texts) and not real_texts
+    real_bad = [name for name in bad if name != "pre-arm check"]
+    details = [f"unhealthy: {name}" for name in real_bad] + list(unique_texts)
+    if real_bad or real_texts:
+        return CheckResult("prearm", title, FAIL, f"{len(real_bad)} unhealthy sensor(s), {len(real_texts)} pre-arm message(s)", details, data)
+    if "pre-arm check" in bad and not safety_only:
+        details.append("the pre-arm bit is not healthy and the autopilot gave no reason: run again in 10 s")
+        return CheckResult("prearm", title, FAIL, "pre-arm check not passed", details, data)
+    if safety_only:
+        details.append("only the safety switch blocks arming: expected on the bench. Press it at the flight line only")
+        return CheckResult("prearm", title, WARN, "ready except for the hardware safety switch", details, data)
+    return CheckResult("prearm", title, PASS, "all present sensors healthy, pre-arm check passed", data=data)
+
+
+# ---------------------------------------------------------------------------
+# geofence, failsafes, battery
+# ---------------------------------------------------------------------------
+
+
+def check_fence(params: Mapping[str, float], env: str, breach_status: int | None) -> CheckResult:
+    title = "Geofence"
+    details = []
+    statuses = []
+    enable = int(params.get("FENCE_ENABLE", 0))
+    fence_type = int(params.get("FENCE_TYPE", 0))
+    alt_max = params.get("FENCE_ALT_MAX", 0.0)
+    radius = params.get("FENCE_RADIUS", 0.0)
+    margin = params.get("FENCE_MARGIN", 0.0)
+    rtl_alt = params.get("RTL_ALT_M", 0.0)
+    data = {
+        "FENCE_ENABLE": enable, "FENCE_TYPE": fence_type, "FENCE_ALT_MAX": alt_max,
+        "FENCE_RADIUS": radius, "FENCE_MARGIN": margin, "breach_status": breach_status,
+    }
+    if enable != 1:
+        statuses.append(FAIL)
+        details.append("FENCE_ENABLE is not 1")
+    if not fence_type & 1:
+        statuses.append(FAIL)
+        details.append("FENCE_TYPE bit 0 (maximum altitude) is not set")
+    if env == "outdoor":
+        if not fence_type & 2:
+            statuses.append(FAIL)
+            details.append("FENCE_TYPE bit 1 (circle) is not set for outdoor flight")
+        if rtl_alt + margin >= alt_max:
+            statuses.append(FAIL)
+            details.append(f"RTL_ALT_M {rtl_alt:g} + FENCE_MARGIN {margin:g} is not below FENCE_ALT_MAX {alt_max:g}")
+        if radius <= margin:
+            statuses.append(FAIL)
+            details.append(f"FENCE_RADIUS {radius:g} is not above FENCE_MARGIN {margin:g}")
+    else:
+        if fence_type & 6:
+            statuses.append(FAIL)
+            details.append("FENCE_TYPE has circle or polygon bits: these need GPS and block arming indoors")
+        if int(params.get("GPS1_TYPE", 0)) != 0:
+            statuses.append(FAIL)
+            details.append("GPS1_TYPE is not 0 for the indoor profile")
+    if breach_status is None:
+        if enable == 1:
+            statuses.append(WARN)
+            details.append("no FENCE_STATUS message received")
+    elif breach_status != 0:
+        statuses.append(FAIL)
+        details.append("FENCE_STATUS reports a breach")
+    if env == "outdoor":
+        summary = f"enabled {enable}, type {fence_type}, radius {radius:g} m, altitude {alt_max:g} m"
+    else:
+        summary = f"enabled {enable}, type {fence_type} (altitude only), altitude {alt_max:g} m"
+    return CheckResult("fence", title, worst(statuses), summary, details, data)
+
+
+def check_failsafes(params: Mapping[str, float], env: str) -> CheckResult:
+    title = "Failsafe configuration"
+    details = []
+    statuses = []
+
+    def need(condition: bool, message: str) -> None:
+        if not condition:
+            statuses.append(FAIL)
+            details.append(message)
+
+    get = lambda name: params.get(name, 0.0)  # noqa: E731
+    need(get("FS_THR_ENABLE") != 0, "FS_THR_ENABLE is 0: no radio failsafe")
+    need(get("FS_GCS_ENABLE") != 0, "FS_GCS_ENABLE is 0: no ground station failsafe")
+    need(get("FS_EKF_ACTION") != 0, "FS_EKF_ACTION is 0: the EKF failsafe only reports")
+    need(get("FS_CRASH_CHECK") == 1, "FS_CRASH_CHECK is not 1")
+    need(get("BATT_FS_LOW_ACT") != 0, "BATT_FS_LOW_ACT is 0: no low battery action")
+    need(get("BATT_FS_CRT_ACT") != 0, "BATT_FS_CRT_ACT is 0: no critical battery action")
+    need(get("BATT_CAPACITY") > 0, "BATT_CAPACITY is 0")
+    need(get("BATT_LOW_VOLT") > get("BATT_CRT_VOLT") > 0, "BATT_LOW_VOLT must be above BATT_CRT_VOLT, both above 0")
+    need(get("BATT_LOW_MAH") > get("BATT_CRT_MAH") > 0, "BATT_LOW_MAH must be above BATT_CRT_MAH, both above 0")
+    need(get("BATT_ARM_VOLT") > get("BATT_LOW_VOLT"), "BATT_ARM_VOLT must be above BATT_LOW_VOLT")
+    capacity = get("BATT_CAPACITY")
+    if capacity > 0:
+        low_pct = 100.0 * get("BATT_LOW_MAH") / capacity
+        crt_pct = 100.0 * get("BATT_CRT_MAH") / capacity
+        need(abs(low_pct - 20.0) <= 1.0, f"BATT_LOW_MAH is {low_pct:.1f} percent of capacity, expected 20")
+        need(abs(crt_pct - 10.0) <= 1.0, f"BATT_CRT_MAH is {crt_pct:.1f} percent of capacity, expected 10")
+    if env == "indoor":
+        need(get("FS_THR_ENABLE") == 3, "indoor: FS_THR_ENABLE must be 3 (always land), RTL needs GPS")
+        need(get("BATT_FS_LOW_ACT") == 1, "indoor: BATT_FS_LOW_ACT must be 1 (land), RTL needs GPS")
+    need(get("ARMING_SKIPCHK") == 0, "ARMING_SKIPCHK is not 0: some pre-arm checks are skipped")
+    need(get("SCR_ENABLE") == 1, "SCR_ENABLE is not 1: the Lua safety scripts do not run")
+    need("WDG_ENABLE" in params and get("WDG_ENABLE") == 1, "WDG_ENABLE missing or 0: companion watchdog is not active")
+    need("SBG_ENABLE" in params and get("SBG_ENABLE") == 1, "SBG_ENABLE missing or 0: battery guard is not active")
+    data = {
+        name: params.get(name)
+        for name in (
+            "FS_THR_ENABLE", "FS_GCS_ENABLE", "FS_EKF_ACTION", "BATT_FS_LOW_ACT", "BATT_FS_CRT_ACT",
+            "BATT_LOW_VOLT", "BATT_CRT_VOLT", "BATT_LOW_MAH", "BATT_CRT_MAH", "BATT_CAPACITY",
+            "WDG_ENABLE", "WDG_TIMEOUT_MS", "SBG_ENABLE", "SBG_CHEM",
+        )
+    }
+    if statuses:
+        return CheckResult("failsafes", title, FAIL, f"{len(details)} failsafe problem(s)", details, data)
+    return CheckResult("failsafes", title, PASS, "radio, ground station, EKF, battery and script failsafes are set", data=data)
+
+
+def check_battery(voltage: float | None, params: Mapping[str, float], cells: int = 4) -> CheckResult:
+    title = "Battery voltage (SYS_STATUS)"
+    if voltage is None or voltage <= 0:
+        return CheckResult("battery", title, FAIL, "no battery voltage", ["check the PM02 V3 cable on POWER1 and BATT_MONITOR 4"])
+    arm_volt = params.get("BATT_ARM_VOLT", 0.0)
+    full = 4.2 * cells
+    data = {"voltage": round(voltage, 2), "per_cell": round(voltage / cells, 3), "BATT_ARM_VOLT": arm_volt}
+    summary = f"{voltage:.2f} V ({voltage / cells:.2f} V per cell)"
+    if voltage > full + 0.25:
+        return CheckResult("battery", title, FAIL, summary, [f"above {full + 0.25:.2f} V: wrong pack or wrong BATT_VOLT_MULT"], data)
+    if voltage < arm_volt:
+        return CheckResult("battery", title, FAIL, summary, [f"below BATT_ARM_VOLT {arm_volt:g} V: charge the pack"], data)
+    if voltage < full - 0.4:
+        return CheckResult("battery", title, WARN, summary, [f"not a full pack ({full:.1f} V): start a flight with a full pack only"], data)
+    return CheckResult("battery", title, PASS, summary, data=data)
+
+
+def overall_verdict(results: Sequence[CheckResult]) -> str:
+    statuses = [r.status for r in results]
+    if FAIL in statuses:
+        return "FAIL"
+    if SKIP in statuses:
+        return "INCOMPLETE"
+    return "PASS"

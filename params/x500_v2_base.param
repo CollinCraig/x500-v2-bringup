@@ -1,0 +1,241 @@
+# x500_v2_base.param
+# Holybro X500 V2 ARF + Pixhawk 6C + Rev 1.1 carrier. ArduCopter 4.7.x parameter names.
+#
+# Load order: this file, then ONE battery overlay, then ONE environment overlay,
+# then (optional) opendroneid_template.param. A later file overrides an earlier one.
+#
+# Props OFF. Load, write, reboot, then load a second time. Hidden groups (FENCE_*,
+# EK3_SRC*, RNGFND1_*, FLOW_*, SCR_*) and the script parameters (WDG_*, SBG_*) appear
+# only after the first pass and a reboot.
+#
+# Format: PARAM_NAME,VALUE with comments on their own lines. No end-of-line comments:
+# Mission Planner drops a line that has text after the value.
+#
+# Every firmware name is checked against data/arducopter_4_7_2_param_metadata.json.
+# WDG_* and SBG_* are script parameters created by scripts/*.lua (ParamTable).
+# Values are starting points. Nothing here has flown.
+#
+# Calibration results never come from a file: COMPASS_*, INS_*, AHRS_TRIM_*,
+# RCn_MIN/MAX/TRIM, MOT_THST_HOVER, FLOW_FXSCALER, FLOW_FYSCALER, BATT_AMP_OFFSET.
+
+# ---- 1. Frame and motors: Quad X, 2216-920KV, 1045 props, 20 A BLHeli_S, 4S ----
+FRAME_CLASS,1
+FRAME_TYPE,1
+SERVO1_FUNCTION,33
+SERVO2_FUNCTION,34
+SERVO3_FUNCTION,35
+SERVO4_FUNCTION,36
+# Normal PWM on I/O PWM OUT 1 to 4. ESC calibration is required.
+MOT_PWM_TYPE,0
+MOT_PWM_MIN,1000
+MOT_PWM_MAX,2000
+MOT_SPIN_ARM,0.10
+MOT_SPIN_MIN,0.15
+MOT_SPIN_MAX,0.95
+# 10 inch prop starting values from the ArduPilot tuning guide.
+MOT_THST_EXPO,0.65
+MOT_HOVER_LEARN,2
+INS_GYRO_FILTER,40
+INS_ACCEL_FILTER,10
+ATC_RAT_PIT_FLTD,20
+ATC_RAT_PIT_FLTT,20
+ATC_RAT_RLL_FLTD,20
+ATC_RAT_RLL_FLTT,20
+# ATC_RAT_YAW_FLTE stays at the firmware default (2.5 Hz). See docs/06.
+ATC_RAT_YAW_FLTT,20
+# deg/s/s in 4.7 (centidegrees in 4.6 and earlier).
+ATC_ACC_P_MAX,1100
+ATC_ACC_R_MAX,1100
+ATC_ACC_Y_MAX,270
+# Degrees in 4.7.
+ATC_ANGLE_MAX,30
+
+# ---- 2. Conservative first-flight limits ----
+PILOT_SPD_UP,1.5
+PILOT_SPD_DN,1.0
+PILOT_ACC_Z,2.0
+LOIT_SPEED_MS,5
+LOIT_ACC_MAX_M,2.5
+WP_SPD,3
+WP_SPD_UP,1.5
+WP_SPD_DN,1.0
+LAND_SPD_MS,0.4
+DISARM_DELAY,10
+
+# ---- 3. PM02 V3 analog power monitor on POWER1 ----
+# Capacity and voltage thresholds are in the battery overlay.
+BATT_MONITOR,4
+BATT_VOLT_PIN,8
+BATT_CURR_PIN,4
+# Starting values. Trim against the multimeter.
+BATT_VOLT_MULT,18.182
+BATT_AMP_PERVLT,36.364
+# Seconds the voltage must stay low before the failsafe acts.
+BATT_LOW_TIMER,10
+# 0: failsafe on the raw voltage. The sag-aware warning is done by smart_battery_guard.lua.
+BATT_FS_VOLTSRC,0
+# Low: RTL. Critical: land.
+BATT_FS_LOW_ACT,2
+BATT_FS_CRT_ACT,1
+
+# ---- 4. Holybro M10 V2 on GPS1 (SERIAL3) and compass ----
+SERIAL3_PROTOCOL,5
+GPS1_TYPE,1
+GPS_AUTO_CONFIG,1
+COMPASS_ENABLE,1
+COMPASS_AUTODEC,1
+
+# ---- 5. Holybro SiK 915 MHz V3 on TELEM1 (SERIAL1) ----
+SERIAL1_PROTOCOL,2
+SERIAL1_BAUD,57
+BRD_SER1_RTSCTS,2
+
+# ---- 6. Raspberry Pi 5 on TELEM2 (SERIAL2) through carrier J3 ----
+# MAVLink 2, 921600 baud. Wire 1 (+5V) is removed at the Pixhawk end. JP1 stays open.
+SERIAL2_PROTOCOL,2
+SERIAL2_BAUD,921
+SERIAL2_OPTIONS,0
+# CTS ends at R8 on the carrier and RTS at a test point. Neither reaches the Pi.
+BRD_SER2_RTSCTS,0
+MAV3_EXT_STAT,2
+MAV3_EXTRA3,2
+
+# ---- 7. RadioMaster RP1 V2 (ExpressLRS, CRSF) on TELEM3 (SERIAL5) ----
+SERIAL5_PROTOCOL,23
+SERIAL5_OPTIONS,0
+RSSI_TYPE,3
+# Bit 9: CRSF only. Narrows protocol detection to the receiver that is fitted.
+RC_PROTOCOLS,512
+# 32 (throttle arming check) + 512 (suppress ELRS mode and rate messages) + 8192 (420k baud for ELRS).
+RC_OPTIONS,8736
+RCMAP_ROLL,1
+RCMAP_PITCH,2
+RCMAP_THROTTLE,3
+RCMAP_YAW,4
+# The arm switch is the only way to arm. ELRS reads channel 5 as its own arm state.
+ARMING_RUDDER,0
+# Channel 5: arm and disarm (ELRS convention, 2-position).
+RC5_OPTION,153
+# Channel 6: flight mode switch. It must not have an auxiliary function.
+RC6_OPTION,0
+FLTMODE_CH,6
+# Six positions: Stabilize, AltHold, Loiter, Guided, RTL, Land.
+FLTMODE1,0
+FLTMODE2,2
+FLTMODE3,5
+FLTMODE4,4
+FLTMODE5,6
+FLTMODE6,9
+# Channel 7: Motor Emergency Stop. High stops the motors.
+RC7_OPTION,31
+# Channel 8: EKF source set. Low is set 1, middle is set 2, high is set 3.
+RC8_OPTION,90
+
+# ---- 8. MicoAir MTF-01P on GPS2 (SERIAL4) through carrier J4, J5 (3-5, 4-6), J6 ----
+SERIAL4_PROTOCOL,1
+SERIAL4_BAUD,115
+SERIAL4_OPTIONS,0
+# Bit 1: do not forward MAVLink to or from the sensor port.
+MAV4_OPTIONS,2
+GPS2_TYPE,0
+RNGFND1_TYPE,10
+RNGFND1_ORIENT,25
+RNGFND1_MIN,0.08
+# MTF-01P rated range. Lower to 10.0 if the top of the range is noisy in sunlight.
+RNGFND1_MAX,12.0
+FLOW_TYPE,5
+# Confirm with the rock test (docs/02) before flow is used for navigation.
+FLOW_ORIENT_YAW,0
+# No surface tracking in the base profile: the barometer holds height.
+SURFTRAK_MODE,0
+
+# ---- 9. EKF3 source sets ----
+AHRS_EKF_TYPE,3
+EK3_ENABLE,1
+# Set 1: GPS position and velocity, barometer height, compass yaw.
+EK3_SRC1_POSXY,3
+EK3_SRC1_VELXY,3
+EK3_SRC1_POSZ,1
+EK3_SRC1_VELZ,3
+EK3_SRC1_YAW,1
+# Set 2: MTF-01P optical flow velocity, barometer height, compass yaw.
+EK3_SRC2_POSXY,0
+EK3_SRC2_VELXY,5
+EK3_SRC2_POSZ,1
+EK3_SRC2_VELZ,0
+EK3_SRC2_YAW,1
+# Set 3: a copy of set 2. A source switch that reaches "high" still selects optical flow.
+EK3_SRC3_POSXY,0
+EK3_SRC3_VELXY,5
+EK3_SRC3_POSZ,1
+EK3_SRC3_VELZ,0
+EK3_SRC3_YAW,1
+# Bit 0 off: GPS and flow velocity are never fused at the same time.
+EK3_SRC_OPTIONS,0
+EK3_FLOW_USE,1
+EK3_FLOW_DELAY,10
+EK3_RNG_USE_HGT,-1
+
+# ---- 10. Geofence defaults (the environment overlay sets the size) ----
+FENCE_ENABLE,1
+# Altitude, circle, polygon.
+FENCE_TYPE,7
+# RTL, or land if RTL is not possible.
+FENCE_ACTION,1
+FENCE_ALT_MAX,30
+FENCE_RADIUS,50
+FENCE_MARGIN,2
+RTL_ALT_M,15
+RTL_ALT_FINAL_M,0
+RTL_LOIT_TIME,5000
+RTL_SPEED_MS,0
+RTL_CLIMB_MIN_M,0
+
+# ---- 11. Failsafes and arming ----
+FS_THR_ENABLE,1
+FS_THR_VALUE,975
+FS_GCS_ENABLE,1
+FS_GCS_TIMEOUT,5
+# Bit 3: keep landing on any failsafe. Bit 4: a ground station loss does not interrupt pilot modes.
+FS_OPTIONS,24
+FS_EKF_ACTION,1
+FS_EKF_THRESH,0.8
+FS_CRASH_CHECK,1
+FS_VIBE_ENABLE,1
+# 0 means every pre-arm check runs.
+ARMING_SKIPCHK,0
+# The safety switch on the GPS must be pressed before motors can run.
+BRD_SAFETY_DEFLT,1
+
+# ---- 12. Precision landing: OFF ----
+PLND_ENABLED,0
+
+# ---- 13. Logging ----
+LOG_BACKEND_TYPE,1
+LOG_DISARMED,0
+LOG_FILE_DSRMROT,1
+LOG_BITMASK,180223
+
+# ---- 14. Lua scripting (scripts/companion_watchdog.lua, scripts/smart_battery_guard.lua) ----
+SCR_ENABLE,1
+# 200 KiB. The two scripts together use a small part of it.
+SCR_HEAP_SIZE,204800
+SCR_VM_I_COUNT,10000
+
+# ---- 15. companion_watchdog.lua (script parameters, second load pass) ----
+WDG_ENABLE,1
+# Raspberry Pi 5 MAVLink identity: system 1, component 191 (onboard computer).
+WDG_SYSID,1
+WDG_COMPID,191
+WDG_TIMEOUT_MS,1500
+# Heartbeat lost in GUIDED: Loiter. With a low battery: Land.
+WDG_ACT_MODE,5
+WDG_LOWB_MODE,9
+# 1: act only when armed.
+WDG_ARMED_ONLY,1
+
+# ---- 16. smart_battery_guard.lua (script parameters, second load pass) ----
+# Chemistry, cell count and pack resistance are in the battery overlay.
+SBG_ENABLE,1
+# 0: warn only. 1: RTL at critical. 2: Land at critical.
+SBG_ACTION,0

@@ -1,0 +1,309 @@
+--[[
+  companion_watchdog.lua
+
+  Watches the MAVLink HEARTBEAT of the companion computer (Raspberry Pi 5 on
+  TELEM2) while the vehicle is in GUIDED mode.
+
+  If no heartbeat from the configured system and component arrives for longer
+  than WDG_TIMEOUT_MS, the script takes the vehicle out of GUIDED:
+    - to WDG_ACT_MODE (default 5, LOITER), or
+    - to WDG_LOWB_MODE (default 9, LAND) when the battery is at or below the
+      low thresholds (BATT_LOW_VOLT, BATT_LOW_MAH) or a battery failsafe is
+      active.
+  It acts once per GUIDED entry. A pilot mode change always wins. The watchdog
+  starts again each time the vehicle enters GUIDED.
+
+  Deploy: copy to /APM/scripts/ on the autopilot SD card. Needs SCR_ENABLE,1.
+  ArduCopter 4.7.x. See scripts/README.md.
+--]]
+
+local MAV_SEVERITY = {EMERGENCY=0, ALERT=1, CRITICAL=2, ERROR=3, WARNING=4, NOTICE=5, INFO=6, DEBUG=7}
+
+-- The parameter table key must be used by only one script on the autopilot.
+local PARAM_TABLE_KEY = 150
+local PARAM_TABLE_PREFIX = "WDG_"
+
+local UPDATE_MS = 100
+local RETRY_MS = 1000
+local HEARTBEAT_MSGID = 0
+local RX_QUEUE_LEN = 20
+local MAX_MSGS_PER_UPDATE = 20
+
+local MODE_GUIDED = 4
+local MODE_LAND = 9
+local MODE_NAMES = {[0]="STABILIZE", [2]="ALT_HOLD", [3]="AUTO", [4]="GUIDED", [5]="LOITER",
+                    [6]="RTL", [9]="LAND", [16]="POSHOLD", [17]="BRAKE", [21]="SMART_RTL"}
+
+local function bind_param(name)
+   local p = Parameter()
+   assert(p:init(name), string.format("WDG: could not find parameter %s", name))
+   return p
+end
+
+local function bind_add_param(name, idx, default_value)
+   assert(param:add_param(PARAM_TABLE_KEY, idx, name, default_value),
+          string.format("WDG: could not add parameter %s", name))
+   return bind_param(PARAM_TABLE_PREFIX .. name)
+end
+
+assert(param:add_table(PARAM_TABLE_KEY, PARAM_TABLE_PREFIX, 8), "WDG: could not add parameter table")
+
+--[[
+  // @Param: WDG_ENABLE
+  // @DisplayName: Companion watchdog enable
+  // @Description: 0 disables the watchdog. 1 enables it.
+  // @Values: 0:Disabled,1:Enabled
+--]]
+local WDG_ENABLE = bind_add_param("ENABLE", 1, 1)
+
+--[[
+  // @Param: WDG_SYSID
+  // @DisplayName: Companion MAVLink system ID
+  // @Description: System ID of the companion HEARTBEAT. The Pi 5 vision node uses the vehicle system ID.
+  // @Range: 1 255
+--]]
+local WDG_SYSID = bind_add_param("SYSID", 2, 1)
+
+--[[
+  // @Param: WDG_COMPID
+  // @DisplayName: Companion MAVLink component ID
+  // @Description: Component ID of the companion HEARTBEAT. 191 is MAV_COMP_ID_ONBOARD_COMPUTER. 0 accepts any component of WDG_SYSID.
+  // @Range: 0 255
+--]]
+local WDG_COMPID = bind_add_param("COMPID", 3, 191)
+
+--[[
+  // @Param: WDG_TIMEOUT_MS
+  // @DisplayName: Companion heartbeat timeout
+  // @Description: Time without a companion HEARTBEAT, in GUIDED, before the watchdog acts.
+  // @Range: 500 10000
+  // @Units: ms
+--]]
+local WDG_TIMEOUT_MS = bind_add_param("TIMEOUT_MS", 4, 1500)
+
+--[[
+  // @Param: WDG_ACT_MODE
+  // @DisplayName: Mode on companion loss
+  // @Description: Flight mode number to switch to when the companion is lost in GUIDED. 5 is LOITER.
+--]]
+local WDG_ACT_MODE = bind_add_param("ACT_MODE", 5, 5)
+
+--[[
+  // @Param: WDG_LOWB_MODE
+  // @DisplayName: Mode on companion loss with a low battery
+  // @Description: Flight mode number to switch to when the companion is lost in GUIDED and the battery is low. 9 is LAND.
+--]]
+local WDG_LOWB_MODE = bind_add_param("LOWB_MODE", 6, 9)
+
+--[[
+  // @Param: WDG_ARMED_ONLY
+  // @DisplayName: Act only when armed
+  // @Description: 1: the watchdog acts only when the vehicle is armed. 0: it also acts when disarmed (bench test).
+  // @Values: 0:Armed and disarmed,1:Armed only
+--]]
+local WDG_ARMED_ONLY = bind_add_param("ARMED_ONLY", 7, 1)
+
+local BATT_LOW_VOLT = bind_param("BATT_LOW_VOLT")
+local BATT_LOW_MAH = bind_param("BATT_LOW_MAH")
+
+-- state
+local last_hb_ms = nil        -- time of the last companion heartbeat
+local guided_since_ms = nil   -- time of the present GUIDED entry, nil outside GUIDED
+local tripped = false         -- true after the watchdog acted in this GUIDED entry
+local next_retry_ms = 0       -- earliest time of the next mode change attempt
+local retry_reported = false  -- one failure message per trip
+local lost_reported = false   -- true while the companion is known to be lost
+local volt_filt = nil         -- low-pass battery voltage
+
+local function mode_name(mode)
+   return MODE_NAMES[mode] or string.format("mode %d", mode)
+end
+
+--[[
+  Read system ID and component ID from the packed mavlink_message_t that
+  mavlink:receive_chan() returns. Stock ArduPilot 4.7 has a 1 byte system ID
+  (291 byte structure). Builds with the 32 bit system ID layout pass 298
+  bytes or more.
+--]]
+local function decode_source(message)
+   if #message >= 298 then
+      local sysid = string.unpack("<I4", message, 8)
+      local compid = string.unpack("<B", message, 12)
+      local msgid = string.unpack("<I3", message, 13)
+      return sysid, compid, msgid
+   end
+   local sysid, compid = string.unpack("<BB", message, 8)
+   local msgid = string.unpack("<I3", message, 10)
+   return sysid, compid, msgid
+end
+
+local function is_companion(sysid, compid)
+   if sysid ~= math.floor(WDG_SYSID:get()) then
+      return false
+   end
+   local want_comp = math.floor(WDG_COMPID:get())
+   return want_comp == 0 or compid == want_comp
+end
+
+-- drain the receive queue and note the newest companion heartbeat
+local function read_heartbeats()
+   for _ = 1, MAX_MSGS_PER_UPDATE do
+      local message, _, timestamp_ms = mavlink:receive_chan()
+      if message == nil then
+         return
+      end
+      local sysid, compid, msgid = decode_source(message)
+      if msgid == HEARTBEAT_MSGID and is_companion(sysid, compid) then
+         last_hb_ms = timestamp_ms:toint()
+      end
+   end
+end
+
+local function update_voltage_filter()
+   local volt = battery:voltage(0)
+   if volt == nil or volt <= 0 then
+      return
+   end
+   if volt_filt == nil then
+      volt_filt = volt
+   else
+      -- about 1 s time constant at the 100 ms update rate
+      volt_filt = volt_filt + 0.1 * (volt - volt_filt)
+   end
+end
+
+-- true when the battery is at or below the low thresholds
+local function battery_is_low()
+   if battery:num_instances() < 1 then
+      return false
+   end
+   if battery:has_failsafed() then
+      return true
+   end
+   local low_volt = BATT_LOW_VOLT:get()
+   if low_volt ~= nil and low_volt > 0 and volt_filt ~= nil and volt_filt <= low_volt then
+      return true
+   end
+   local low_mah = BATT_LOW_MAH:get()
+   local consumed = battery:consumed_mah(0)
+   local capacity = battery:pack_capacity_mah(0)
+   if low_mah ~= nil and low_mah > 0 and consumed ~= nil and capacity ~= nil and capacity > 0 then
+      if capacity - consumed <= low_mah then
+         return true
+      end
+   end
+   return false
+end
+
+-- one attempt to leave GUIDED. Returns true when the vehicle changed mode.
+local function act(now_ms, silence_ms)
+   local low = battery_is_low()
+   local target = math.floor(low and WDG_LOWB_MODE:get() or WDG_ACT_MODE:get())
+   local reason
+   if silence_ms == nil then
+      reason = "WDG: no companion heartbeat"
+   else
+      reason = string.format("WDG: companion lost %.1f s", silence_ms / 1000.0)
+   end
+   if vehicle:set_mode(target) then
+      if low then
+         gcs:send_text(MAV_SEVERITY.CRITICAL, string.format("%s, low batt, %s", reason, mode_name(target)))
+      else
+         gcs:send_text(MAV_SEVERITY.WARNING, string.format("%s, GUIDED to %s", reason, mode_name(target)))
+      end
+      return true
+   end
+   -- the first choice was refused (for example LOITER without a position): land
+   if target ~= MODE_LAND and vehicle:set_mode(MODE_LAND) then
+      gcs:send_text(MAV_SEVERITY.CRITICAL, string.format("%s, %s refused, LAND", reason, mode_name(target)))
+      return true
+   end
+   if not retry_reported then
+      gcs:send_text(MAV_SEVERITY.CRITICAL, "WDG: mode change refused, retry every 1 s")
+      retry_reported = true
+   end
+   next_retry_ms = now_ms + RETRY_MS
+   return false
+end
+
+local function update()
+   local now_ms = millis():toint()
+   read_heartbeats()
+   update_voltage_filter()
+
+   if WDG_ENABLE:get() < 1 then
+      guided_since_ms = nil
+      tripped = false
+      return
+   end
+
+   local timeout_ms = math.max(WDG_TIMEOUT_MS:get(), 2 * UPDATE_MS)
+   local hb_fresh = last_hb_ms ~= nil and (now_ms - last_hb_ms) <= timeout_ms
+   if hb_fresh and lost_reported then
+      gcs:send_text(MAV_SEVERITY.INFO, "WDG: companion heartbeat back")
+      lost_reported = false
+   end
+
+   if vehicle:get_mode() ~= MODE_GUIDED then
+      -- a pilot or failsafe mode change ends the watch
+      guided_since_ms = nil
+      tripped = false
+      return
+   end
+
+   if guided_since_ms == nil then
+      -- entered GUIDED: start a new watch. The companion gets one full
+      -- timeout from this moment.
+      guided_since_ms = now_ms
+      tripped = false
+      next_retry_ms = 0
+      retry_reported = false
+      gcs:send_text(MAV_SEVERITY.INFO, string.format("WDG: watching companion, timeout %d ms", math.floor(timeout_ms)))
+   end
+
+   if tripped then
+      return
+   end
+   if WDG_ARMED_ONLY:get() >= 1 and not arming:is_armed() then
+      -- on the ground and disarmed: keep the watch window open
+      guided_since_ms = now_ms
+      return
+   end
+
+   local reference_ms = guided_since_ms
+   if last_hb_ms ~= nil and last_hb_ms > reference_ms then
+      reference_ms = last_hb_ms
+   end
+   if now_ms - reference_ms <= timeout_ms then
+      return
+   end
+   if now_ms < next_retry_ms then
+      return
+   end
+
+   local silence_ms = nil
+   if last_hb_ms ~= nil then
+      silence_ms = now_ms - last_hb_ms
+   end
+   lost_reported = true
+   if act(now_ms, silence_ms) then
+      tripped = true
+   end
+end
+
+local function protected_wrapper()
+   local success, err = pcall(update)
+   if not success then
+      gcs:send_text(MAV_SEVERITY.ERROR, "WDG: internal error: " .. tostring(err))
+      return protected_wrapper, 1000
+   end
+   return protected_wrapper, UPDATE_MS
+end
+
+mavlink:init(RX_QUEUE_LEN, 1)
+mavlink:register_rx_msgid(HEARTBEAT_MSGID)
+
+gcs:send_text(MAV_SEVERITY.INFO, string.format("WDG: companion watchdog ready sys %d comp %d",
+                                               math.floor(WDG_SYSID:get()), math.floor(WDG_COMPID:get())))
+
+return protected_wrapper, 1000

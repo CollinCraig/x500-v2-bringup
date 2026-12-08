@@ -1,0 +1,79 @@
+# env_indoor_cage.param
+# Environment overlay: indoor netted cage. No GPS. MTF-01P optical flow primary.
+# Load after x500_v2_base.param and one battery overlay. ArduCopter 4.7.x parameter names.
+#
+# This file and env_outdoor_dbrca.param set the same names, so loading one fully
+# replaces the other.
+# Floor: textured and well lit. Optical flow does not hold over a plain or glossy floor.
+# Values are starting points. Nothing here has flown.
+
+# ---- Position sources: optical flow only ----
+# GPS off. A GPS without a fix blocks arming in position modes.
+GPS1_TYPE,0
+# Set 1: MTF-01P optical flow velocity with the rangefinder, barometer height, compass yaw.
+# EK3_SRC1_POSZ,2 (rangefinder height) is an option for a flat, empty floor only.
+EK3_SRC1_POSXY,0
+EK3_SRC1_VELXY,5
+EK3_SRC1_POSZ,1
+EK3_SRC1_VELZ,0
+EK3_SRC1_YAW,1
+# Sets 2 and 3: copies of set 1. The source switch cannot select GPS indoors.
+EK3_SRC2_POSXY,0
+EK3_SRC2_VELXY,5
+EK3_SRC2_POSZ,1
+EK3_SRC2_VELZ,0
+EK3_SRC2_YAW,1
+EK3_SRC3_POSXY,0
+EK3_SRC3_VELXY,5
+EK3_SRC3_POSZ,1
+EK3_SRC3_VELZ,0
+EK3_SRC3_YAW,1
+# Height limit in optical flow flight is RNGFND1_MAX x 0.7 - 1.0 m. 5.0 gives 2.5 m.
+# For another cage: RNGFND1_MAX = (ceiling height - 1.0 m margin + 1.0) / 0.7, never above 12.0.
+RNGFND1_MAX,5.0
+# Height targets follow the floor with the rangefinder.
+SURFTRAK_MODE,1
+# Arming does not need an absolute position.
+ARMING_NEED_LOC,0
+
+# ---- Geofence: altitude only ----
+# The circle and polygon fences need a home position and block arming without GPS.
+FENCE_ENABLE,1
+# Bit 0 only: maximum altitude.
+FENCE_TYPE,1
+# Always land.
+FENCE_ACTION,2
+# 10 m is the smallest documented value. It is a backstop above the 2.5 m height limit.
+FENCE_ALT_MAX,10
+# Not used with FENCE_TYPE 1. Smallest documented value.
+FENCE_RADIUS,30
+FENCE_MARGIN,1
+
+# ---- RTL (not available without GPS: every failsafe lands) ----
+RTL_ALT_M,15
+RTL_ALT_FINAL_M,0
+RTL_LOIT_TIME,5000
+RTL_SPEED_MS,0
+RTL_CLIMB_MIN_M,0
+
+# ---- Failsafe actions ----
+# Radio loss: land. Ground station loss: land.
+FS_THR_ENABLE,3
+FS_GCS_ENABLE,5
+# Battery low: land. Battery critical: land.
+BATT_FS_LOW_ACT,1
+BATT_FS_CRT_ACT,1
+# Companion heartbeat lost in GUIDED: Loiter (optical flow holds position).
+WDG_ACT_MODE,5
+
+# ---- Speeds, accelerations and angles ----
+ATC_ANGLE_MAX,15
+PILOT_SPD_UP,0.5
+PILOT_SPD_DN,0.5
+PILOT_ACC_Z,1.0
+LOIT_SPEED_MS,1
+LOIT_ACC_MAX_M,1.0
+WP_SPD,0.5
+WP_SPD_UP,0.5
+WP_SPD_DN,0.5
+LAND_SPD_MS,0.3

@@ -1,0 +1,238 @@
+# Verification record
+
+Date of the run: 2026-12-08 (UTC). All results in this file are from real
+runs. The transcripts are in this directory.
+
+## 1. Environment
+
+| Item | Value |
+| --- | --- |
+| Host | Ubuntu 22.04.5 LTS in WSL 2 |
+| Python | 3.10.12 |
+| pymavlink | 2.4.50 |
+| pytest | 6.2.5 |
+| lupa (Lua 5.3 runtime for the logic tests) | 2.8 |
+| SITL binary | ArduCopter V4.8.0-dev (44d4d68b), model `x`, speed-up 1 |
+| ArduPilot tree of the binary | commit `c8dd304` |
+| Parameter metadata | ArduCopter V4.7.2 (`fb773567`), 5687 names |
+
+The SITL binary is a 4.8.0-dev build. It is not a 4.7.2 build. The profile
+names were checked offline against the 4.7.2 metadata and live against the
+4.8.0-dev binary. Nothing was run on a 4.7.2 binary or on the Pixhawk 6C.
+
+## 2. Summary
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Parameter files against the metadata | `python3 tools/validate_params.py` | 6 files, 273 lines, 0 errors |
+| SITL scenarios | `python3 tools/verify_sitl.py all` | 6 of 6 PASS, 126 of 126 assertions |
+| Tests without SITL | `python3 -m pytest -m "not sitl"` | 505 passed, 6 deselected |
+| All tests, SITL included | `python3 -m pytest` | 511 passed |
+| Hygiene | `python3 tools/hygiene_check.py --all` | 0 em dashes, 0 private data findings, 0 forbidden files, no git remote |
+
+The tests ran with `ARDUPILOT_SITL_BIN` and `ARDUPILOT_SRC` set. Without
+`ARDUPILOT_SRC`, one test of `tests/test_lua_static.py` is skipped. Without
+`ARDUPILOT_SITL_BIN`, the 6 SITL tests are skipped.
+
+| SITL scenario | Assertions | Transcript |
+| --- | --- | --- |
+| `params` | 40 of 40 | `sitl_params.txt` |
+| `lua_boot` | 7 of 7 | `sitl_lua_boot.txt` |
+| `watchdog` | 19 of 19 | `sitl_watchdog.txt` |
+| `battery` | 32 of 32 | `sitl_battery.txt` |
+| `indoor` | 6 of 6 | `sitl_indoor.txt` |
+| `preflight` | 22 of 22 | `sitl_preflight.txt` |
+
+`sitl_summary.json` holds the same results as data.
+
+## 3. Parameter load in SITL
+
+Method for each combination: start from an erased parameter store, set each
+line with PARAM_SET, reboot, set each line again (the `WDG_` and `SBG_`
+names exist only after the scripts have run), reboot, then read each value
+back and compare.
+
+| Combination | Names | Pass 1 set | Deferred to pass 2 | Verified after reboot | Wrong | Absent in SITL |
+| --- | --- | --- | --- | --- | --- | --- |
+| base + auline + indoor | 165 | 150 | 15 | 165 | 0 | 0 |
+| base + auline + indoor + opendroneid | 171 | 156 | 15 | 171 | 0 | 0 |
+| base + auline + outdoor | 165 | 150 | 15 | 165 | 0 | 0 |
+| base + auline + outdoor + opendroneid | 171 | 156 | 15 | 171 | 0 | 0 |
+| base + zeee + indoor | 165 | 150 | 15 | 165 | 0 | 0 |
+| base + zeee + indoor + opendroneid | 171 | 156 | 15 | 171 | 0 | 0 |
+| base + zeee + outdoor | 165 | 150 | 15 | 165 | 0 | 0 |
+| base + zeee + outdoor + opendroneid | 171 | 156 | 15 | 171 | 0 | 0 |
+
+The 15 deferred names are the 7 `WDG_` names, 7 of the `SBG_` names that the
+files set, and `MAV4_OPTIONS`. `MAV4_OPTIONS` exists only after
+`SERIAL4_PROTOCOL` is set and the autopilot reboots. This is the reason for
+the two-pass load in docs/02.
+
+Each combination also passed: zero PARAM_SET readback mismatches, all 19
+script parameters present, no Lua or configuration error text after the
+final boot.
+
+## 4. Lua scripts in SITL
+
+### 4.1 Start (`lua_boot`)
+
+```
+STATUSTEXT: WDG: companion watchdog ready sys 1 comp 191
+STATUSTEXT: SBG: battery guard ready, LiPo 4S
+```
+
+- All 19 script parameters registered.
+- Zero Lua error text in 15 s, in STATUSTEXT and in the SITL output.
+- Negative control: a script with a syntax error gives
+  `Lua: Error: ./scripts/broken_on_purpose.lua:1: unexpected symbol near '='`.
+  The check can see an error when there is one.
+
+### 4.2 Companion watchdog (`watchdog`)
+
+The vehicle hovers in GUIDED at 4.6 m. A test client sends the companion
+HEARTBEAT (system 1, component 191) at 1 Hz into SERIAL2.
+`WDG_TIMEOUT_MS` is 1500.
+
+| Step | Result |
+| --- | --- |
+| 8 s in GUIDED with the heartbeat | No trip |
+| Heartbeat stopped | `WDG: companion lost 1.6 s, GUIDED to LOITER` (severity 4). Mode LOITER 1.59 s after the last heartbeat. Limit of the assertion: more than 1.5 s, 2.5 s maximum |
+| 6 s later | Still LOITER, armed, in flight. Exactly one watchdog message |
+| Heartbeat back, GUIDED selected again | `WDG: companion heartbeat back`. 5 s without a trip |
+| Heartbeat stopped, pilot selects ALT_HOLD in 0.5 s | ALT_HOLD kept for 5 s. No watchdog mode change outside GUIDED |
+| GUIDED entered with no companion | `WDG: companion lost 7.0 s, GUIDED to LOITER`, 1.53 s after the entry. One switch |
+| Pack lowered to 14.31 V (`BATT_LOW_VOLT` 14.4), heartbeat stopped | `WDG: companion lost 1.6 s, low batt, LAND` (severity 2). Mode LAND 1.57 s after the last heartbeat |
+| Landing | Mode stayed LAND until touchdown. Autopilot texts: `Battery 1 is low 14.32V used 226 mAh`, `Battery Failsafe - Continuing Landing` |
+
+Zero Lua errors in the scenario.
+
+### 4.3 Smart battery guard (`battery`)
+
+The vehicle hovers in GUIDED. The test sets the resting voltage and the
+resistance of the simulated pack. The script sees only the measured voltage
+and current.
+
+LiPo profile (`SBG_CHEM` 0, `SBG_RES_MOHM` 28):
+
+| Resting pack | Measured | Current | Script resting estimate | `SBG_PCT` | Message |
+| --- | --- | --- | --- | --- | --- |
+| 16.60 V | 16.14 V | 16.4 A | 4.150 V/cell | 95 | none |
+| 15.40 V | 14.90 V | 17.8 A | 3.855 V/cell | 60 | none |
+| 14.84 V | 14.32 V | 18.5 A | 3.713 V/cell | 16 | `SBG: reserve warning 17%, rest 3.72 V/cell` |
+| 14.60 V | 14.07 V | 18.8 A | 3.651 V/cell | 8 | `SBG: reserve CRITICAL 8%, rest 3.66 V/cell` |
+
+Li-ion profile (`SBG_CHEM` 1, `SBG_RES_MOHM` 72):
+
+| Resting pack | Measured | Current | Script resting estimate | `SBG_PCT` | Message |
+| --- | --- | --- | --- | --- | --- |
+| 16.60 V | 15.36 V | 17.2 A | 4.150 V/cell | 95 | none |
+| 14.60 V | 13.15 V | 20.2 A | 3.659 V/cell | 36 | none |
+| 13.90 V | 12.36 V | 21.4 A | 3.478 V/cell | 13 | `SBG: reserve warning 15%, rest 3.50 V/cell` |
+| 13.50 V | 11.89 V | 22.3 A | 3.377 V/cell | 7 | `SBG: reserve CRITICAL 8%, rest 3.40 V/cell` |
+
+The percent in a message is the value at the moment the level was crossed.
+The `SBG_PCT` column is the value some seconds later.
+
+| Other assertion | LiPo | Li-ion |
+| --- | --- | --- |
+| Resting estimate within 0.10 V of the true pack value, each step | Yes (largest error 0.02 V) | Yes (largest error 0.03 V) |
+| Largest load sag in the run | 0.53 V | 1.61 V |
+| Sag alert with a lowered `SBG_SAG_MV` | `SBG: sag 0.12 V/cell at 16 A, pack stressed` | `SBG: sag 0.31 V/cell at 17 A, pack stressed` |
+| Load from 265 W to 374 W (`SIM_FRM_REF_AMP` 17 to 24) | `SBG: high load 137% of hover, reserve x1.37` | The same text, then `SBG: reserve warning 26%, rest 3.59 V/cell` |
+| Load removed | `SBG: load back to normal` | `SBG: load back to normal` |
+| Lua errors | 0 | 0 |
+
+Chemistry comparison: the same 14.60 V resting pack gives 8 percent
+(critical) on the LiPo curve and 36 percent (no alert) on the Li-ion curve.
+
+The simulated pack is a voltage source with a series resistance. The test
+proves the arithmetic and the logic of the script. It does not prove that
+the curves and the resistance values agree with the real packs.
+
+### 4.4 Indoor profile (`indoor`)
+
+| Step | Result |
+| --- | --- |
+| No GPS (`GPS1_TYPE` 0, simulated GPS off) | No GPS_RAW_INT message |
+| Rangefinder reads below `RNGFND1_MIN` on the ground | Arm in LOITER refused |
+| Rangefinder reads 0.12 m on the ground | Arm in LOITER accepted, altitude fence on |
+| 25 s of full climb demand | Peak height 2.40 m. Limit 2.50 m |
+| 15 s LOITER with no stick input, optical flow only | Drift 0.19 m |
+| End | Still LOITER and armed, no EKF or fence failsafe, zero Lua errors |
+
+## 5. Preflight tool against live SITL (`preflight`)
+
+A test client feeds DISTANCE_SENSOR and OPTICAL_FLOW into SERIAL4 as the
+MTF-01P does. The tool connects to `tcp:127.0.0.1:5762`. The profile is
+base + zeee + outdoor + opendroneid with a SITL overlay: 176 parameters.
+
+| Run | Exit code | Verdict | Checks |
+| --- | --- | --- | --- |
+| `--sitl` | 0 | PASS | 11 PASS, 2 WARN, 0 FAIL |
+| `--sitl` with two faults: `FENCE_RADIUS` 80 on the vehicle, sensor feed stopped | 1 | FAIL | 7 PASS, 1 WARN, 4 FAIL |
+| `--non-interactive` | 2 | INCOMPLETE | Switch transitions NOT DONE |
+
+Run 1:
+
+- 176 of 176 profile parameters match.
+- 13 of 13 switch positions verified (arm, 6 flight modes, Motor Emergency
+  Stop, EKF source), in 16 steps.
+- RC loss detected and recovered.
+- Rangefinder: 10 messages, facing down. Optical flow: 10 messages.
+- Geofence: enabled 1, type 7, radius 60 m, altitude 35 m.
+- The 2 warnings are correct: the firmware is 4.8.0-dev, and only the
+  hardware safety switch blocks arming.
+- The report is marked as not valid for a flight sign-off.
+
+Run 2: the tool reports `FENCE_RADIUS: vehicle 80, profile 60`, 0
+DISTANCE_SENSOR messages, 0 optical flow messages, and 2 unhealthy sensors
+in the pre-arm check.
+
+Run 3: the tool sends no RC override. RC link is a WARN, because the channel
+values do not come from a receiver.
+
+Example reports of the three runs: `sample_signoff/`.
+
+`--interactive` was tested only against the simulated vehicle of
+`tests/fake_vehicle.py` (57 offline tests), not against SITL and not with a
+real transmitter.
+
+## 6. Tests
+
+| File | Tests | Subject |
+| --- | --- | --- |
+| `tests/test_params.py` | 61 | File format, names and ranges against the metadata, old names |
+| `tests/test_profiles.py` | 83 | Profile combinations, audit values, overlays |
+| `tests/test_rc.py` | 52 | Switch bands and mode positions |
+| `tests/test_checks.py` | 65 | Each check function |
+| `tests/test_report.py` | 9 | Markdown and JSON sign-off |
+| `tests/test_cli_offline.py` | 57 | The tool against a simulated vehicle, read-only guarantee |
+| `tests/test_lua_static.py` | 12 | Script bindings against `docs.lua` |
+| `tests/test_lua_logic.py` | 81 | Script logic in Lua 5.3 with stand-in bindings |
+| `tests/test_docs.py` | 35 | Names and values in the documents against the profiles |
+| `tests/test_hygiene.py` | 50 | Em dash and private data guardrails, no git remote |
+| `tests/test_sitl_integration.py` | 6 | The six SITL scenarios |
+| Total | 511 | |
+
+## 7. Hygiene
+
+| Check | Result |
+| --- | --- |
+| U+2014 in the files and in the commit messages | 0 |
+| E-mail, phone, home directory, street address, FTN, registration patterns | 0 findings |
+| Local deny list of private names (given in an environment variable, not stored) | 0 findings |
+| `eeprom.bin`, `logs/`, `terrain/`, `signoffs/`, `.venv/`, `__pycache__` in git | 0 |
+| Git remotes | none |
+
+## 8. Not verified
+
+- ArduCopter 4.7.2 firmware and the Pixhawk 6C. All live runs used the
+  4.8.0-dev SITL.
+- The packed MAVLink layout of 4.7 (291 bytes) in `companion_watchdog.lua`.
+  It was tested only in the logic tests. The SITL build has the layout with
+  a 32 bit system ID.
+- Wiring, the carrier, the MTF-01P, the ELRS receiver, the Remote ID module
+  and the real transmitter.
+- The battery curves and resistance values against the real packs.
+- An OpenDroneID firmware build for the Pixhawk 6C. docs/04 gives the
+  commands. They were not run.

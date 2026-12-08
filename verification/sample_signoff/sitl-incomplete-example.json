@@ -1,0 +1,253 @@
+{
+  "tool": "x500-preflight",
+  "tool_version": "0.1.0",
+  "verdict": "INCOMPLETE",
+  "valid_for_flight_signoff": false,
+  "started_utc": "2026-12-08T05:56:06.815544+00:00",
+  "finished_utc": "2026-12-08T05:56:15.720718+00:00",
+  "connect": "tcp:127.0.0.1:5762",
+  "mode": "non-interactive",
+  "profile": {
+    "battery": "zeee",
+    "env": "outdoor",
+    "opendroneid": true,
+    "files": [
+      "x500_v2_base.param",
+      "battery_zeee_4s_3300_lipo.param",
+      "env_outdoor_dbrca.param",
+      "opendroneid_template.param"
+    ],
+    "extra_overlays": [
+      "sitl_bench_overrides.param"
+    ]
+  },
+  "notes": [
+    "Extra overlays were part of the expected profile: sitl_bench_overrides.param"
+  ],
+  "counts": {
+    "PASS": 8,
+    "WARN": 3,
+    "FAIL": 0,
+    "SKIP": 1
+  },
+  "checks": [
+    {
+      "id": "firmware",
+      "title": "Firmware (AUTOPILOT_VERSION)",
+      "status": "WARN",
+      "summary": "ArduCopter 4.8.0-dev (44d4d68b)",
+      "details": [
+        "firmware is 4.8.0-dev; the profiles are written for 4.7.x names"
+      ],
+      "data": {
+        "version": "4.8.0-dev",
+        "git_hash": "44d4d68b",
+        "major": 4,
+        "minor": 8,
+        "patch": 0
+      }
+    },
+    {
+      "id": "params",
+      "title": "Parameters against the selected profile",
+      "status": "PASS",
+      "summary": "176 of 176 profile parameters match",
+      "details": [],
+      "data": {
+        "expected": 176,
+        "vehicle_total": 1529,
+        "mismatched": []
+      }
+    },
+    {
+      "id": "calibration",
+      "title": "Calibration state",
+      "status": "PASS",
+      "summary": "accelerometer, compass and radio calibration values are set",
+      "details": [],
+      "data": {}
+    },
+    {
+      "id": "mtf_range",
+      "title": "MTF-01P rangefinder (DISTANCE_SENSOR)",
+      "status": "PASS",
+      "summary": "10 messages, facing down, 59 to 59 cm",
+      "details": [],
+      "data": {
+        "samples": 10,
+        "min_cm": 8,
+        "max_cm": 1200,
+        "distance_cm_min": 59,
+        "distance_cm_max": 59
+      }
+    },
+    {
+      "id": "mtf_flow",
+      "title": "MTF-01P optical flow (OPTICAL_FLOW / OPTICAL_FLOW_RAD)",
+      "status": "PASS",
+      "summary": "10 OPTICAL_FLOW messages, quality 180 to 180",
+      "details": [],
+      "data": {
+        "samples": 10,
+        "quality_min": 180,
+        "quality_max": 180,
+        "message": "OPTICAL_FLOW"
+      }
+    },
+    {
+      "id": "rc_link",
+      "title": "ELRS RC link (RC_CHANNELS)",
+      "status": "WARN",
+      "summary": "RC override input on 8 channels, no receiver input",
+      "details": [
+        "channel count is 0: the values come from MAVLink RC overrides, not from the receiver"
+      ],
+      "data": {
+        "chancount": 0,
+        "rssi": 0,
+        "channels": {
+          "1": 1500,
+          "2": 1500,
+          "3": 1000,
+          "4": 1500,
+          "5": 1000,
+          "6": 1165,
+          "7": 1000,
+          "8": 1000,
+          "9": 0,
+          "10": 0,
+          "11": 0,
+          "12": 0,
+          "13": 0,
+          "14": 0,
+          "15": 0,
+          "16": 0
+        },
+        "source": "mavlink_override"
+      }
+    },
+    {
+      "id": "rc_switches",
+      "title": "RC switches: arm, 6 flight modes, Motor Emergency Stop, EKF source",
+      "status": "SKIP",
+      "summary": "mapping correct, transitions not tested",
+      "details": [
+        "CH5 (arm): 1000 us, position low",
+        "CH7 (emergency stop): 1000 us, position low",
+        "CH8 (EKF source): 1000 us, position low",
+        "CH6 (flight mode): 1165 us, position 1",
+        "switch transitions were not tested: run again with --interactive"
+      ],
+      "data": {
+        "mode_channel": 6,
+        "arm_channel": 5,
+        "estop_channel": 7,
+        "ekf_source_channel": 8,
+        "fltmodes": [
+          0,
+          2,
+          5,
+          4,
+          6,
+          9
+        ]
+      }
+    },
+    {
+      "id": "ekf",
+      "title": "EKF status (EKF_STATUS_REPORT)",
+      "status": "PASS",
+      "summary": "flags: attitude, velocity_horiz, velocity_vert, pos_horiz_rel, pos_horiz_abs, pos_vert_abs, pos_vert_agl, pred_pos_horiz_rel, pred_pos_horiz_abs",
+      "details": [],
+      "data": {
+        "flags": 895,
+        "flag_names": [
+          "attitude",
+          "velocity_horiz",
+          "velocity_vert",
+          "pos_horiz_rel",
+          "pos_horiz_abs",
+          "pos_vert_abs",
+          "pos_vert_agl",
+          "pred_pos_horiz_rel",
+          "pred_pos_horiz_abs"
+        ],
+        "variances": {
+          "velocity": 0.008705729618668556,
+          "pos_horiz": 0.005067999940365553,
+          "pos_vert": 1.5723238902864978e-05,
+          "compass": 0.016635356470942497
+        },
+        "env": "outdoor"
+      }
+    },
+    {
+      "id": "prearm",
+      "title": "Pre-arm readiness (SYS_STATUS + STATUSTEXT)",
+      "status": "WARN",
+      "summary": "ready except for the hardware safety switch",
+      "details": [
+        "PreArm: Safety Switch",
+        "only the safety switch blocks arming: expected on the bench. Press it at the flight line only"
+      ],
+      "data": {
+        "unhealthy": [
+          "pre-arm check"
+        ],
+        "prearm_texts": [
+          "PreArm: Safety Switch"
+        ]
+      }
+    },
+    {
+      "id": "fence",
+      "title": "Geofence",
+      "status": "PASS",
+      "summary": "enabled 1, type 7, radius 60 m, altitude 35 m",
+      "details": [],
+      "data": {
+        "FENCE_ENABLE": 1,
+        "FENCE_TYPE": 7,
+        "FENCE_ALT_MAX": 35.0,
+        "FENCE_RADIUS": 60.0,
+        "FENCE_MARGIN": 2.0,
+        "breach_status": 0
+      }
+    },
+    {
+      "id": "failsafes",
+      "title": "Failsafe configuration",
+      "status": "PASS",
+      "summary": "radio, ground station, EKF, battery and script failsafes are set",
+      "details": [],
+      "data": {
+        "FS_THR_ENABLE": 1.0,
+        "FS_GCS_ENABLE": 1.0,
+        "FS_EKF_ACTION": 1.0,
+        "BATT_FS_LOW_ACT": 2.0,
+        "BATT_FS_CRT_ACT": 1.0,
+        "BATT_LOW_VOLT": 14.399999618530273,
+        "BATT_CRT_VOLT": 14.0,
+        "BATT_LOW_MAH": 660.0,
+        "BATT_CRT_MAH": 330.0,
+        "BATT_CAPACITY": 3300.0,
+        "WDG_ENABLE": 1.0,
+        "WDG_TIMEOUT_MS": 1500.0,
+        "SBG_ENABLE": 1.0,
+        "SBG_CHEM": 0.0
+      }
+    },
+    {
+      "id": "battery",
+      "title": "Battery voltage (SYS_STATUS)",
+      "status": "PASS",
+      "summary": "16.70 V (4.17 V per cell)",
+      "details": [],
+      "data": {
+        "voltage": 16.7,
+        "per_cell": 4.175,
+        "BATT_ARM_VOLT": 14.699999809265137
+      }
+    }
+  ]
+}

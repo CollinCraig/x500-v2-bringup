@@ -1,0 +1,7 @@
+# sitl_flight_overrides.param
+# SIMULATOR ONLY. Never load this file on the aircraft.
+# Loaded after sitl_bench_overrides.param for the flight scenarios: the rangefinder
+# and optical flow come from the SITL physics model, not from a MAVLink sensor.
+RNGFND1_TYPE,100
+FLOW_TYPE,10
+SIM_FLOW_ENABLE,1

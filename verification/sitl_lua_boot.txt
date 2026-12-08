@@ -1,0 +1,15 @@
+scenario: lua_boot
+result: PASS (7 of 7 assertions passed)
+
+[   0.00] === scenario lua_boot ===
+[  29.65] profile [x500_v2_base.param, battery_zeee_4s_3300_lipo.param, env_outdoor_dbrca.param, sitl_bench_overrides.param] pass 1: 202 set, 16 not yet present; pass 2: 218 set, 0 missing, 0 mismatched
+[  46.11] STATUSTEXT: WDG: companion watchdog ready sys 1 comp 191
+[  46.11] STATUSTEXT: SBG: battery guard ready, LiPo 4S
+[  47.11] ASSERT PASS: SCR_ENABLE is 1
+[  47.11] ASSERT PASS: companion_watchdog.lua start banner seen
+[  47.11] ASSERT PASS: smart_battery_guard.lua start banner seen
+[  47.11] ASSERT PASS: all 19 script parameters registered
+[  47.11] ASSERT PASS: zero Lua error STATUSTEXT in 15 s of running
+[  47.11] ASSERT PASS: no Lua error in SITL stdout
+[  57.99] negative control (broken script): ["Lua: Error: ./scripts/broken_on_purpose.lua:1: unexpected symbol near '='"]
+[  57.99] ASSERT PASS: negative control: a broken script produces a Lua error STATUSTEXT

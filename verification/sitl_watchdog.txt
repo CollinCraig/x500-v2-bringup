@@ -1,0 +1,40 @@
+scenario: watchdog
+result: PASS (19 of 19 assertions passed)
+
+[   0.00] === scenario watchdog ===
+[  30.01] profile [x500_v2_base.param, battery_zeee_4s_3300_lipo.param, env_outdoor_dbrca.param, sitl_bench_overrides.param, sitl_flight_overrides.param] pass 1: 205 set, 16 not yet present; pass 2: 221 set, 0 missing, 0 mismatched
+[  34.98] WDG_TIMEOUT_MS = 1500, WDG_SYSID = 1, WDG_COMPID = 191
+[  34.98] companion heartbeat running at 1 Hz on SERIAL2 (system 1, component 191)
+[  35.01] safety switch pressed (MAV_CMD_DO_SET_SAFETY_SWITCH_STATE, result 0)
+[  73.79] pre-arm check healthy after 39 s
+[  81.14] armed in GUIDED, hovering at 4.6 m, throttle stick centred
+[  81.14] ASSERT PASS: watchdog reported the GUIDED entry
+[  89.18] ASSERT PASS: 8 s in GUIDED with a 1 Hz companion heartbeat: no false trip
+[  89.18] companion heartbeat STOPPED
+[  89.85] STATUSTEXT (severity 4): WDG: companion lost 1.6 s, GUIDED to LOITER
+[  89.89] mode is now LOITER, 1.59 s after the last companion heartbeat
+[  89.89] ASSERT PASS: STATUSTEXT names the transition GUIDED to LOITER
+[  89.89] ASSERT PASS: transition came more than 1.5 s and at most 2.5 s after the last heartbeat (1.59 s)
+[  89.89] ASSERT PASS: vehicle still armed and flying in LOITER
+[  95.92] ASSERT PASS: 6 s later: exactly one watchdog message since the loss (['WDG: companion lost 1.6 s, GUIDED to LOITER'])
+[  95.92] ASSERT PASS: mode still LOITER, no further switch
+[  95.99] companion heartbeat RESUMED: 'WDG: companion heartbeat back'
+[ 101.08] ASSERT PASS: back in GUIDED with the heartbeat present: watchdog re-armed, 5 s without a trip
+[ 101.08] companion heartbeat STOPPED, pilot selects ALT_HOLD within 0.5 s
+[ 106.55] ASSERT PASS: pilot mode ALT_HOLD kept for 5 s with the companion lost
+[ 106.55] ASSERT PASS: no watchdog mode change outside GUIDED
+[ 108.16] STATUSTEXT: WDG: companion lost 7.0 s, GUIDED to LOITER
+[ 108.16] ASSERT PASS: GUIDED entry without a companion: one full timeout, then LOITER (1.53 s after entry)
+[ 112.18] ASSERT PASS: one switch for this GUIDED entry
+[ 118.04] simulated pack lowered: 14.31 V measured (BATT_LOW_VOLT 14.4, BATT_CRT_VOLT 14)
+[ 118.04] ASSERT PASS: measured voltage is below the low threshold and above the critical threshold
+[ 118.04] ASSERT PASS: still in GUIDED (battery failsafe timer of 10 s has not expired)
+[ 118.04] companion heartbeat STOPPED with the battery low
+[ 118.96] STATUSTEXT (severity 2): WDG: companion lost 1.6 s, low batt, LAND
+[ 118.96] mode is now LAND, 1.57 s after the last companion heartbeat
+[ 118.96] ASSERT PASS: STATUSTEXT names the low battery and LAND
+[ 118.96] ASSERT PASS: transition came more than 1.5 s and at most 2.5 s after the last heartbeat (1.57 s)
+[ 134.35] landing finished, disarmed. Failsafe texts during the landing: ['Battery 1 is low 14.32V used 226 mAh', 'Battery Failsafe - Continuing Landing']
+[ 134.35] ASSERT PASS: mode stayed LAND until touchdown (battery failsafe did not pull it into RTL)
+[ 134.35] ASSERT PASS: one watchdog switch in the low battery case
+[ 134.35] ASSERT PASS: zero Lua errors during the whole scenario

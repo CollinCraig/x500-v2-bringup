@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+build/
+dist/
+
+# Bench sign-off reports hold data of one vehicle. Keep them out of the repo.
+signoffs/
+
+# ArduPilot SITL and ground station artefacts
+eeprom.bin
+logs/
+terrain/
+*.tlog
+*.tlog.raw
+*.BIN
+*.bin
+mav.parm
+
+# Local scratch and editor files
+.scratch/
+.vscode/
+.idea/

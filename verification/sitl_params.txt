@@ -1,0 +1,55 @@
+scenario: params
+result: PASS (40 of 40 assertions passed)
+
+[   0.00] === scenario params ===
+[   1.52] SITL firmware (AUTOPILOT_VERSION): ArduCopter V4.8.0-dev (44d4d68b)
+[   1.52] parameter metadata: ArduCopter V4.7.2 (fb773567), 5687 names
+[  44.14] base + auline + indoor: 165 names; pass 1 set 150, deferred 15; pass 2 set 165, missing 0; after reboot verified 165, wrong 0, absent in SITL 0
+[  44.14] ASSERT PASS: base + auline + indoor: every value present in SITL reads back as written (165 verified)
+[  44.14] ASSERT PASS: base + auline + indoor: zero PARAM_SET readback mismatches
+[  44.14] ASSERT PASS: base + auline + indoor: every name absent in SITL is a firmware name in the 4.7.2 metadata (hardware-only)
+[  44.14] ASSERT PASS: base + auline + indoor: all script parameters (WDG_*, SBG_*) exist after the second pass
+[  44.14] ASSERT PASS: base + auline + indoor: no Lua or config error text after the final boot
+[  98.81] base + auline + indoor + opendroneid: 171 names; pass 1 set 156, deferred 15; pass 2 set 171, missing 0; after reboot verified 171, wrong 0, absent in SITL 0
+[  98.81] ASSERT PASS: base + auline + indoor + opendroneid: every value present in SITL reads back as written (171 verified)
+[  98.81] ASSERT PASS: base + auline + indoor + opendroneid: zero PARAM_SET readback mismatches
+[  98.81] ASSERT PASS: base + auline + indoor + opendroneid: every name absent in SITL is a firmware name in the 4.7.2 metadata (hardware-only)
+[  98.81] ASSERT PASS: base + auline + indoor + opendroneid: all script parameters (WDG_*, SBG_*) exist after the second pass
+[  98.81] ASSERT PASS: base + auline + indoor + opendroneid: no Lua or config error text after the final boot
+[ 142.72] base + auline + outdoor: 165 names; pass 1 set 150, deferred 15; pass 2 set 165, missing 0; after reboot verified 165, wrong 0, absent in SITL 0
+[ 142.72] ASSERT PASS: base + auline + outdoor: every value present in SITL reads back as written (165 verified)
+[ 142.72] ASSERT PASS: base + auline + outdoor: zero PARAM_SET readback mismatches
+[ 142.72] ASSERT PASS: base + auline + outdoor: every name absent in SITL is a firmware name in the 4.7.2 metadata (hardware-only)
+[ 142.72] ASSERT PASS: base + auline + outdoor: all script parameters (WDG_*, SBG_*) exist after the second pass
+[ 142.72] ASSERT PASS: base + auline + outdoor: no Lua or config error text after the final boot
+[ 197.85] base + auline + outdoor + opendroneid: 171 names; pass 1 set 156, deferred 15; pass 2 set 171, missing 0; after reboot verified 171, wrong 0, absent in SITL 0
+[ 197.85] ASSERT PASS: base + auline + outdoor + opendroneid: every value present in SITL reads back as written (171 verified)
+[ 197.85] ASSERT PASS: base + auline + outdoor + opendroneid: zero PARAM_SET readback mismatches
+[ 197.85] ASSERT PASS: base + auline + outdoor + opendroneid: every name absent in SITL is a firmware name in the 4.7.2 metadata (hardware-only)
+[ 197.85] ASSERT PASS: base + auline + outdoor + opendroneid: all script parameters (WDG_*, SBG_*) exist after the second pass
+[ 197.85] ASSERT PASS: base + auline + outdoor + opendroneid: no Lua or config error text after the final boot
+[ 241.91] base + zeee + indoor: 165 names; pass 1 set 150, deferred 15; pass 2 set 165, missing 0; after reboot verified 165, wrong 0, absent in SITL 0
+[ 241.91] ASSERT PASS: base + zeee + indoor: every value present in SITL reads back as written (165 verified)
+[ 241.91] ASSERT PASS: base + zeee + indoor: zero PARAM_SET readback mismatches
+[ 241.91] ASSERT PASS: base + zeee + indoor: every name absent in SITL is a firmware name in the 4.7.2 metadata (hardware-only)
+[ 241.91] ASSERT PASS: base + zeee + indoor: all script parameters (WDG_*, SBG_*) exist after the second pass
+[ 241.91] ASSERT PASS: base + zeee + indoor: no Lua or config error text after the final boot
+[ 295.64] base + zeee + indoor + opendroneid: 171 names; pass 1 set 156, deferred 15; pass 2 set 171, missing 0; after reboot verified 171, wrong 0, absent in SITL 0
+[ 295.64] ASSERT PASS: base + zeee + indoor + opendroneid: every value present in SITL reads back as written (171 verified)
+[ 295.64] ASSERT PASS: base + zeee + indoor + opendroneid: zero PARAM_SET readback mismatches
+[ 295.64] ASSERT PASS: base + zeee + indoor + opendroneid: every name absent in SITL is a firmware name in the 4.7.2 metadata (hardware-only)
+[ 295.64] ASSERT PASS: base + zeee + indoor + opendroneid: all script parameters (WDG_*, SBG_*) exist after the second pass
+[ 295.64] ASSERT PASS: base + zeee + indoor + opendroneid: no Lua or config error text after the final boot
+[ 339.58] base + zeee + outdoor: 165 names; pass 1 set 150, deferred 15; pass 2 set 165, missing 0; after reboot verified 165, wrong 0, absent in SITL 0
+[ 339.58] ASSERT PASS: base + zeee + outdoor: every value present in SITL reads back as written (165 verified)
+[ 339.58] ASSERT PASS: base + zeee + outdoor: zero PARAM_SET readback mismatches
+[ 339.58] ASSERT PASS: base + zeee + outdoor: every name absent in SITL is a firmware name in the 4.7.2 metadata (hardware-only)
+[ 339.58] ASSERT PASS: base + zeee + outdoor: all script parameters (WDG_*, SBG_*) exist after the second pass
+[ 339.59] ASSERT PASS: base + zeee + outdoor: no Lua or config error text after the final boot
+[ 394.19] base + zeee + outdoor + opendroneid: 171 names; pass 1 set 156, deferred 15; pass 2 set 171, missing 0; after reboot verified 171, wrong 0, absent in SITL 0
+[ 394.19] ASSERT PASS: base + zeee + outdoor + opendroneid: every value present in SITL reads back as written (171 verified)
+[ 394.19] ASSERT PASS: base + zeee + outdoor + opendroneid: zero PARAM_SET readback mismatches
+[ 394.19] ASSERT PASS: base + zeee + outdoor + opendroneid: every name absent in SITL is a firmware name in the 4.7.2 metadata (hardware-only)
+[ 394.19] ASSERT PASS: base + zeee + outdoor + opendroneid: all script parameters (WDG_*, SBG_*) exist after the second pass
+[ 394.19] ASSERT PASS: base + zeee + outdoor + opendroneid: no Lua or config error text after the final boot
+[ 394.19] names absent in this SITL build, all combinations: none

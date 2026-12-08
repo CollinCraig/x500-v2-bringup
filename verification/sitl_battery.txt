@@ -1,0 +1,77 @@
+scenario: battery
+result: PASS (32 of 32 assertions passed)
+
+[   0.00] === scenario battery ===
+[  29.72] profile [x500_v2_base.param, battery_zeee_4s_3300_lipo.param, env_outdoor_dbrca.param, sitl_bench_overrides.param, sitl_flight_overrides.param] pass 1: 205 set, 16 not yet present; pass 2: 221 set, 0 missing, 0 mismatched
+[  29.74] scenario value: BATT_FS_LOW_ACT = 0
+[  29.76] scenario value: BATT_FS_CRT_ACT = 0
+[  29.79] scenario value: WDG_ENABLE = 0
+[  34.86] LiPo profile: SBG_CHEM 0, SBG_RES_MOHM 28, SBG_WARN_PCT 20, SBG_CRIT_PCT 10; simulated pack resistance set to 0.028 ohm
+[  34.86] ASSERT PASS: start banner reports LiPo 4S
+[  34.88] safety switch pressed (MAV_CMD_DO_SET_SAFETY_SWITCH_STATE, result 0)
+[  73.77] pre-arm check healthy after 39 s
+[  81.09] armed in GUIDED, hovering at 4.6 m, throttle stick centred
+[ 102.14] resting 16.60 V (4.150 V/cell): measured 16.14 V at 16.4 A (sag 0.46 V), SBG_VREST 4.150 V/cell, SBG_PCT 95
+[ 102.14] ASSERT PASS: sag compensation: estimated resting voltage 16.60 V is within 0.10 V of the true 16.60 V
+[ 102.14] ASSERT PASS: no reserve alert at 4.150 V/cell (LiPo)
+[ 111.18] resting 15.40 V (3.850 V/cell): measured 14.90 V at 17.8 A (sag 0.50 V), SBG_VREST 3.855 V/cell, SBG_PCT 60
+[ 111.18] ASSERT PASS: sag compensation: estimated resting voltage 15.42 V is within 0.10 V of the true 15.40 V
+[ 111.18] ASSERT PASS: no reserve alert at 3.850 V/cell (LiPo)
+[ 120.22] resting 14.84 V (3.710 V/cell): measured 14.32 V at 18.5 A (sag 0.52 V), SBG_VREST 3.713 V/cell, SBG_PCT 16
+[ 120.22]     STATUSTEXT: SBG: reserve warning 17%, rest 3.72 V/cell
+[ 120.22] ASSERT PASS: sag compensation: estimated resting voltage 14.85 V is within 0.10 V of the true 14.84 V
+[ 120.22] ASSERT PASS: reserve WARNING at 3.710 V/cell (LiPo)
+[ 129.28] resting 14.60 V (3.650 V/cell): measured 14.07 V at 18.8 A (sag 0.53 V), SBG_VREST 3.651 V/cell, SBG_PCT 8
+[ 129.28]     STATUSTEXT: SBG: reserve CRITICAL 8%, rest 3.66 V/cell
+[ 129.28] ASSERT PASS: sag compensation: estimated resting voltage 14.60 V is within 0.10 V of the true 14.60 V
+[ 129.28] ASSERT PASS: reserve CRITICAL at 3.650 V/cell (LiPo)
+[ 129.28] ASSERT PASS: the load sag in this run was real (0.53 V), so the compensation was exercised
+[ 141.31] SBG_SAG_MV set to 69 (present sag 115 mV/cell at 16.4 A)
+[ 141.31]     STATUSTEXT: SBG: sag 0.12 V/cell at 16 A, pack stressed
+[ 141.31] ASSERT PASS: sag alert raised when the estimated sag per cell exceeds SBG_SAG_MV
+[ 150.36] normal load: 265 W, resting 16.60 V, SBG_PCT 89, SBG_LOAD 100, reserve alerts []
+[ 150.36] ASSERT PASS: no reserve alert at 89 percent under normal load
+[ 160.15] simulated hover current reference 17 A -> 24 A: power 265 W -> 374 W, SBG_LOAD 137
+[ 160.15]     STATUSTEXT (severity 5): SBG: high load 137% of hover, reserve x1.37
+[ 160.15] ASSERT PASS: the simulated load rose by more than 30 percent
+[ 160.15] ASSERT PASS: high load notice names the load ratio and the reserve factor
+[ 160.95] load removed: 'SBG: load back to normal'
+[ 160.95] ASSERT PASS: zero Lua errors during the whole scenario
+[ 190.77] profile [x500_v2_base.param, battery_auline_4s_4500_liion.param, env_outdoor_dbrca.param, sitl_bench_overrides.param, sitl_flight_overrides.param] pass 1: 205 set, 16 not yet present; pass 2: 221 set, 0 missing, 0 mismatched
+[ 190.80] scenario value: BATT_FS_LOW_ACT = 0
+[ 190.82] scenario value: BATT_FS_CRT_ACT = 0
+[ 190.84] scenario value: WDG_ENABLE = 0
+[ 195.91] Li-ion profile: SBG_CHEM 1, SBG_RES_MOHM 72, SBG_WARN_PCT 20, SBG_CRIT_PCT 10; simulated pack resistance set to 0.072 ohm
+[ 195.91] ASSERT PASS: start banner reports Li-ion 4S
+[ 195.94] safety switch pressed (MAV_CMD_DO_SET_SAFETY_SWITCH_STATE, result 0)
+[ 234.82] pre-arm check healthy after 39 s
+[ 242.12] armed in GUIDED, hovering at 4.6 m, throttle stick centred
+[ 263.17] resting 16.60 V (4.150 V/cell): measured 15.36 V at 17.2 A (sag 1.24 V), SBG_VREST 4.150 V/cell, SBG_PCT 95
+[ 263.17] ASSERT PASS: sag compensation: estimated resting voltage 16.60 V is within 0.10 V of the true 16.60 V
+[ 263.17] ASSERT PASS: no reserve alert at 4.150 V/cell (Li-ion)
+[ 272.21] resting 14.60 V (3.650 V/cell): measured 13.15 V at 20.2 A (sag 1.45 V), SBG_VREST 3.659 V/cell, SBG_PCT 36
+[ 272.21] ASSERT PASS: sag compensation: estimated resting voltage 14.63 V is within 0.10 V of the true 14.60 V
+[ 272.21] ASSERT PASS: no reserve alert at 3.650 V/cell (Li-ion)
+[ 281.25] resting 13.90 V (3.475 V/cell): measured 12.36 V at 21.4 A (sag 1.54 V), SBG_VREST 3.478 V/cell, SBG_PCT 13
+[ 281.25]     STATUSTEXT: SBG: reserve warning 15%, rest 3.50 V/cell
+[ 281.25] ASSERT PASS: sag compensation: estimated resting voltage 13.91 V is within 0.10 V of the true 13.90 V
+[ 281.25] ASSERT PASS: reserve WARNING at 3.475 V/cell (Li-ion)
+[ 290.27] resting 13.50 V (3.375 V/cell): measured 11.89 V at 22.3 A (sag 1.61 V), SBG_VREST 3.377 V/cell, SBG_PCT 7
+[ 290.27]     STATUSTEXT: SBG: reserve CRITICAL 8%, rest 3.40 V/cell
+[ 290.27] ASSERT PASS: sag compensation: estimated resting voltage 13.51 V is within 0.10 V of the true 13.50 V
+[ 290.27] ASSERT PASS: reserve CRITICAL at 3.375 V/cell (Li-ion)
+[ 290.27] ASSERT PASS: the load sag in this run was real (1.61 V), so the compensation was exercised
+[ 302.33] SBG_SAG_MV set to 187 (present sag 311 mV/cell at 17.3 A)
+[ 302.33]     STATUSTEXT: SBG: sag 0.31 V/cell at 17 A, pack stressed
+[ 302.33] ASSERT PASS: sag alert raised when the estimated sag per cell exceeds SBG_SAG_MV
+[ 311.40] normal load: 265 W, resting 14.34 V, SBG_PCT 27, SBG_LOAD 100, reserve alerts []
+[ 311.40] ASSERT PASS: no reserve alert at 27 percent under normal load
+[ 321.38] simulated hover current reference 17 A -> 24 A: power 265 W -> 374 W, SBG_LOAD 137
+[ 321.38]     STATUSTEXT (severity 5): SBG: high load 137% of hover, reserve x1.37
+[ 321.38] ASSERT PASS: the simulated load rose by more than 30 percent
+[ 321.38] ASSERT PASS: high load notice names the load ratio and the reserve factor
+[ 323.38]     STATUSTEXT: SBG: reserve warning 26%, rest 3.59 V/cell
+[ 323.38] ASSERT PASS: under high load the reserve warning comes earlier (26 percent reserve, level raised above 26)
+[ 324.19] load removed: 'SBG: load back to normal'
+[ 324.19] ASSERT PASS: zero Lua errors during the whole scenario
+[ 324.22] ASSERT PASS: same 14.60 V resting pack: LiPo curve gives 8 percent (critical), Li-ion curve gives 36 percent (no alert)
