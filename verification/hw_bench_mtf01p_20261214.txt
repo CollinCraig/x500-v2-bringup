@@ -1,0 +1,24 @@
+# Hardware bench verification: MicoAir MTF-01P (12 m Laser LiDAR + Optical Flow) on Holybro Pixhawk 6C
+date_utc: 2026-12-14T22:37:17Z
+link: MicoAir MTF-01P (MA_OF_MTF01P_AUTO) -> Pixhawk 6C GPS2 (SERIAL4 @ 115200 baud, MAVLink 1) -> USB (COM5)
+scope: live static ceiling and dynamic hand-pass LiDAR + optical flow bench verification (ArduCopter 4.7.3-official, zero battery, zero motors, zero props)
+
+## 1. Active ArduCopter parameters verified on Pixhawk 6C
+SERIAL4_PROTOCOL: 1.0 (MAVLink 1)
+SERIAL4_BAUD: 115.0 (115200)
+RNGFND1_TYPE: 10.0 (MAVLink)
+FLOW_TYPE: 5.0 (MAVLink)
+
+## 2. Static ceiling baseline (6 s)
+distance_sensor_frames: 59 (194 to 196 cm; bounds min=8 cm, max=1200 cm)
+rangefinder_frames: 59 (1.94 to 1.96 m)
+optical_flow_frames: 58 (flow_x=0, flow_y=0, quality=27 to 29)
+
+## 3. Dynamic hand-pass test (6 s)
+rangefinder_frames: 62
+rangefinder_min_m: 0.32
+rangefinder_max_m: 1.97
+rangefinder_sampled_series_m: [0.42, 1.94, 1.96, 1.97, 1.94, 0.62, 1.74, 1.88, 1.91, 0.36, 1.94, 1.95, 1.94, 1.33, 0.32, 1.85, 1.92, 1.10, 0.34, 1.92, 1.95]
+optical_flow_frames: 61
+optical_flow_max_quality: 72
+optical_flow_nonzero_samples: [(0, -1, q=64), (0, -1, q=57), (0, -1, q=55), (0, -1, q=45), (0, 1, q=70), (0, -1, q=41), (0, -1, q=60)]

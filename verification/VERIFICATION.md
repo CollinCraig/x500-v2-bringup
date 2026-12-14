@@ -276,9 +276,19 @@ Transcript: `hw_bench_ov9281_hailo8_20261214.txt`.
 | Live global-shutter capture | `348` frames in 3.0 s (`~116 FPS`) at `1280x800`; clean monochrome scene verified visually (`min=6, max=224, mean=122.83` in continuous stream; documented single-shot mode-switch frame-0 blanking quirk) |
 | Live OV9281 -> Hailo-8 YOLOv8 pipeline | `112` frames processed in 4.0 s with `0` dropped frames (`rpicam-hello` + `hailo_yolov8_inference.json`, `640x640` lores into Hailo-8), SoC at `40.6 C` |
 
+### 8.4 MicoAir MTF-01P (12 m Laser LiDAR + Optical Flow) on Pixhawk 6C `GPS2` (2026-12-14)
+
+Transcript: `hw_bench_mtf01p_20261214.txt`.
+
+| Check | Result |
+| --- | --- |
+| Port & profile match | `GPS2` (`SERIAL4_PROTOCOL=1`, `SERIAL4_BAUD=115`, `RNGFND1_TYPE=10`, `FLOW_TYPE=5`), plug-and-play with zero parameter changes |
+| Static ceiling baseline (6 s) | `59` live `DISTANCE_SENSOR` / `RANGEFINDER` frames at `1.94` to `1.96 m` (bounds `0.08` to `12.0 m`); `58` `OPTICAL_FLOW` frames (`0, 0`, quality `27` to `29`) |
+| Dynamic hand-pass verification (6 s) | `62` live `RANGEFINDER` frames cleanly tracking hand passes between `0.32 m` and `1.97 m`; `61` `OPTICAL_FLOW` frames with quality up to `72` and signed `flow_y` motion (`-1` / `+1`) |
+
 ## 9. Still not verified
 
 - OpenDroneID firmware build for the Pixhawk 6C (`docs/04` commands not yet run).
-- Carrier board power stages, Raspberry Pi 5 to Pixhawk 6C `TELEM2` UART link, MTF-01P, ELRS receiver, Remote ID module, and real transmitter switches.
+- Carrier board power stages, Raspberry Pi 5 to Pixhawk 6C `TELEM2` UART link, ELRS receiver, Remote ID DroneCAN enumeration, and real transmitter switches.
 - Outdoor GPS fix, compass/accelerometer calibration, and battery discharge curves under real 4S load.
 - First hover and flight tests.
