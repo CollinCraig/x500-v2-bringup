@@ -224,15 +224,29 @@ real transmitter.
 | `eeprom.bin`, `logs/`, `terrain/`, `signoffs/`, `.venv/`, `__pycache__` in git | 0 |
 | Git remotes | none |
 
-## 8. Not verified
+## 8. Physical Pixhawk 6C USB bench run (2026-12-14)
 
-- ArduCopter 4.7.2 firmware and the Pixhawk 6C. All live runs used the
-  4.8.0-dev SITL.
-- The packed MAVLink layout of 4.7 (291 bytes) in `companion_watchdog.lua`.
-  It was tested only in the logic tests. The SITL build has the layout with
-  a 32 bit system ID.
-- Wiring, the carrier, the MTF-01P, the ELRS receiver, the Remote ID module
-  and the real transmitter.
-- The battery curves and resistance values against the real packs.
-- An OpenDroneID firmware build for the Pixhawk 6C. docs/04 gives the
-  commands. They were not run.
+Transcript: `hw_bench_pixhawk6c_20261214.txt`.
+
+Scope: bare Holybro Pixhawk 6C (`VID_3162 PID_0053`, `board_type 56`) on USB-C
+with an 8 GB microSD card, zero battery, zero motors, zero propellers, and zero
+external sensors.
+
+| Check | Result |
+| --- | --- |
+| Firmware flashed and verified | `ArduCopter 4.7.3-official (d9c5097c)` (`AUTOPILOT_VERSION` PASS) |
+| Lua scripts deployed via MAVFTP | `/APM/scripts/companion_watchdog.lua` (10,318 B), `/APM/scripts/smart_battery_guard.lua` (15,646 B) |
+| Two-pass profile load (`base + zeee + outdoor`) | Pass 1: 145/165 (20 deferred); Pass 2: 165/165, 0 deferred |
+| `x500-preflight` profile check | `PASS`: 165 of 165 profile parameters match |
+| `x500-preflight` geofence & failsafes | `PASS`: geofence enabled (60 m / 35 m), radio/GCS/EKF/battery/script failsafes active |
+| Cold-reboot Lua boot banners | `WDG: companion watchdog ready sys 1 comp 191`, `SBG: battery guard ready, LiPo 4S`, 0 Lua errors |
+| Live `smart_battery_guard.lua` telemetry | `NAMED_VALUE_FLOAT`: `SBG_PCT=0.0`, `SBG_VREST=0.077`, `SBG_LOAD=100.0`; critical low-cell alert fired on USB-only power |
+| Dual-IMU EKF3 alignment | `EKF3 IMU0` + `IMU1` tilt and `MAG0` yaw alignment complete (`attitude, velocity_horiz, velocity_vert, pos_vert_abs, const_pos_mode`) |
+| Unattached subsystems (fail-closed) | MTF-01P, ELRS RC, GPS fix, calibration, and 4S pack voltage honestly reported FAIL/SKIP/WARN on bare USB |
+
+## 9. Still not verified
+
+- OpenDroneID firmware build for the Pixhawk 6C (`docs/04` commands not yet run).
+- Carrier board power stages, Raspberry Pi 5 + Hailo-8 TELEM2 link, MTF-01P, ELRS receiver, Remote ID module, and real transmitter switches.
+- Battery discharge curves and internal resistance values under real 4S flight load.
+- First hover and flight tests.

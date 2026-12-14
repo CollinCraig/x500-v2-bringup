@@ -1,0 +1,67 @@
+# Hardware bench verification: Holybro Pixhawk 6C (USB-only, bare autopilot)
+date_utc: 2026-12-14T20:20:34Z
+scope: bare Pixhawk 6C on USB-C with 8 GB microSD card, zero battery, zero motors, zero props, zero external sensors
+firmware: ArduCopter 4.7.3-official (d9c5097c)
+board_usb_id: VID_3162 PID_0053 (Holybro Pixhawk 6C, board_type 56)
+lua_named_value_float: {'SBG_PCT': 0.0, 'SBG_VREST': 0.076, 'SBG_LOAD': 100.0}
+lua_wdg_ready_banner: True
+lua_sbg_ready_banner: True
+lua_errors: 0
+
+## Live cold-reboot STATUSTEXT capture
+STATUSTEXT[6]: Calibrating barometer
+STATUSTEXT[6]: Barometer 1 calibration complete
+STATUSTEXT[6]: Initialising ArduPilot
+STATUSTEXT[6]: ArduPilot Ready
+STATUSTEXT[6]: AHRS: DCM active
+STATUSTEXT[6]: RCOut: PWM:1-16
+STATUSTEXT[6]: WDG: companion watchdog ready sys 1 comp 191
+STATUSTEXT[6]: SBG: battery guard ready, LiPo 4S
+STATUSTEXT[6]: EKF3 IMU0 initialised
+STATUSTEXT[6]: EKF3 IMU1 initialised
+STATUSTEXT[6]: AHRS: EKF3 active
+STATUSTEXT[6]: EKF3 IMU1 tilt alignment complete
+STATUSTEXT[6]: EKF3 IMU0 tilt alignment complete
+STATUSTEXT[2]: SBG: cell 0.04 V under load, CRITICAL
+STATUSTEXT[6]: EKF3 IMU0 MAG0 initial yaw alignment complete
+STATUSTEXT[6]: EKF3 IMU1 MAG0 initial yaw alignment complete
+
+## x500-preflight live run (non-interactive, allow-no-gps)
+x500-preflight 0.1.0: zeee battery, outdoor environment, mode non-interactive
+profile: x500_v2_base.param, battery_zeee_4s_3300_lipo.param, env_outdoor_dbrca.param (165 parameters)
+connecting to COM5 ...
+[PASS] Firmware (AUTOPILOT_VERSION): ArduCopter 4.7.3-official (d9c5097c)
+reading parameters ...
+[PASS] Parameters against the selected profile: 165 of 165 profile parameters match
+[WARN] Calibration state: 3 calibration item(s) look untouched
+         accelerometer offsets are all zero: accelerometer not calibrated
+         compass offsets are all zero: compass not calibrated
+         RC1 to RC4 MIN/MAX are the defaults 1100/1900: radio not calibrated
+[FAIL] MTF-01P rangefinder (DISTANCE_SENSOR): 0 DISTANCE_SENSOR message(s), need 3
+         check carrier power, J5 shunts 3-5 and 4-6, the J6 to GPS2 lead, SERIAL4_PROTOCOL 1, RNGFND1_TYPE 10
+[FAIL] MTF-01P optical flow (OPTICAL_FLOW / OPTICAL_FLOW_RAD): 0 optical flow message(s), need 3
+         check FLOW_TYPE 5, SERIAL4_PROTOCOL 1 and the sensor output protocol (MAVLink, ArduPilot)
+[FAIL] ELRS RC link (RC_CHANNELS): no RC input
+         transmitter on? receiver bound? SERIAL5_PROTOCOL 23, RC_PROTOCOLS 512, receiver on TELEM3
+[FAIL] RC switches: arm, 6 flight modes, Motor Emergency Stop, EKF source: no RC input, switches not tested
+[SKIP] EKF status (EKF_STATUS_REPORT): flags: attitude, velocity_horiz, velocity_vert, pos_vert_abs, const_pos_mode
+         no absolute position (no GPS fix on the bench): repeat at the flight line
+[FAIL] Pre-arm readiness (SYS_STATUS + STATUSTEXT): 3 unhealthy sensor(s), 7 pre-arm message(s)
+         unhealthy: optical flow
+         unhealthy: rangefinder
+         unhealthy: AHRS
+         PreArm: 3D Accel calibration needed
+         PreArm: AHRS: waiting for home
+         PreArm: Battery 1 below minimum arming voltage
+         PreArm: Compass not calibrated
+         PreArm: Fence requires position
+         PreArm: Hardware safety switch
+         PreArm: RC not found
+         PreArm: Rangefinder 1: No Data
+[PASS] Geofence: enabled 1, type 7, radius 60 m, altitude 35 m
+[PASS] Failsafe configuration: radio, ground station, EKF, battery and script failsafes are set
+[FAIL] Battery voltage (SYS_STATUS): 0.17 V (0.04 V per cell)
+         below BATT_ARM_VOLT 14.7 V: charge the pack
+
+verdict: FAIL
+exit_code: 1

@@ -6,10 +6,13 @@ Parameter profiles, two Lua safety scripts, a props-off preflight tool and
 bring-up procedures for a Holybro X500 V2 with a Pixhawk 6C and a Raspberry
 Pi 5 companion, on ArduCopter 4.7.x.
 
-The parameter profiles were checked against ArduCopter 4.7.2 metadata.
-Six scenarios exercised the profiles, Lua scripts and preflight CLI in
-ArduCopter 4.8.0-dev SITL. Physical bench checks and the first X500 V2 flight
-are pending. Keep the propellers OFF for all bench work.
+The parameter profiles were checked against ArduCopter 4.7.2 metadata,
+exercised across six scenarios in ArduCopter 4.8.0-dev SITL, and verified on a
+physical Holybro Pixhawk 6C over USB running official ArduCopter 4.7.3
+(`165/165` profile parameters matched, both Lua safety scripts booted cleanly
+with live `NAMED_VALUE_FLOAT` telemetry and zero Lua errors). Carrier power,
+RF link, sensor calibration, and first flight remain pending. Keep the
+propellers OFF for all bench work.
 
 ## Hardware
 
