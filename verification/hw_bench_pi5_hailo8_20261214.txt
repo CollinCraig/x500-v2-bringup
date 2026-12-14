@@ -1,0 +1,35 @@
+# Hardware bench verification: Raspberry Pi 5 (8 GB) + Active Cooler + Hailo-8 AI HAT+ (26 TOPS)
+date_utc: 2026-12-14T21:36:45Z
+board: Raspberry Pi 5 Model B Rev 1.1 (8 GB RAM, 64 GB SanDisk Extreme microSD)
+os: Debian GNU/Linux 13 (trixie) aarch64, Linux 6.18.65+rpt-rpi-2712
+cooling: Official Raspberry Pi 5 Active Cooler
+power_bench: USB-C PD wall brick (5 V / 3 A bench bring-up; carrier 5 V / 5 A Pololu D24V50F5 rail not yet attached)
+scope: standalone companion compute and Hailo-8 PCIe Gen 3 NPU bring-up on bench (no Pixhawk TELEM2 link yet)
+
+## PCIe enumeration and link speed
+0001:00:00.0 PCI bridge [0604]: Broadcom Inc. and subsidiaries BCM2712 PCIe Bridge [14e4:2712] (rev 30)
+0001:01:00.0 Co-processor [0b40]: Hailo Technologies Ltd. Hailo-8 AI Processor [1e60:2864] (rev 01)
+pcie_link: 8.0 GT/s PCIe x1 (Gen 3)
+device_node: /dev/hailo0 (hailo_pci kernel module loaded)
+
+## hailortcli fw-control identify
+Control Protocol Version: 2
+Firmware Version: 4.23.0 (release,app,extended context switch buffer)
+Logger Version: 0
+Board Name: Hailo-8
+Device Architecture: HAILO8
+packages: hailo-all 5.1.1, hailort 4.23.0, hailo-tappas-core 5.1.0, python3-hailort 4.23.0
+
+## Live NPU benchmark (/usr/share/hailo-models/yolov8s_h8.hef)
+streaming_10s_frames: 3042
+streaming_10s_fps: 304.02
+streaming_10s_send_rate_mbps: 2988.67
+streaming_10s_recv_rate_mbps: 2969.99
+latency_5s_frames: 521
+latency_5s_hw_latency_ms: 6.66
+
+## Thermals and power telemetry (vcgencmd)
+idle_temp_c: 35.6
+idle_throttled: 0x0
+post_benchmark_temp_c: 43.3
+post_benchmark_throttled: 0x50000 (historical under-voltage bit during 304 FPS burst on 5V/3A USB-C brick; validates 5V/5A Pololu D24V50F5 carrier rail requirement)

@@ -254,9 +254,21 @@ Transcript: `hw_bench_sik915_m10gps_20261214.txt`.
 | Dual magnetometers detected | `COMPASS_DEV_ID=658953` (external M10 V2 compass) + `COMPASS_DEV_ID2=658433` (internal Pixhawk 6C compass) |
 | Holybro SiK Telemetry Radio V3 (`TELEM1` @ 57600) | RF link locked (solid green both sides); 98 live `ATTITUDE` frames + 6 `HEARTBEAT` frames + live `SBG_*` `NAMED_VALUE_FLOAT` received wirelessly over 915 MHz (`COM7:57600`) |
 
+### 8.2 Raspberry Pi 5 (8 GB) + Hailo-8 AI HAT+ (26 TOPS) companion bring-up (2026-12-14)
+
+Transcript: `hw_bench_pi5_hailo8_20261214.txt`.
+
+| Check | Result |
+| --- | --- |
+| Companion compute & OS | Raspberry Pi 5 Model B Rev 1.1 (8 GB RAM), Debian 13 (trixie) 64-bit (`6.18.65+rpt-rpi-2712`), Official Active Cooler |
+| Hailo-8 PCIe Gen 3 enumeration | `Hailo Technologies Ltd. Hailo-8 AI Processor [1e60:2864]` at `8.0 GT/s PCIe x1`, `/dev/hailo0` active |
+| `hailortcli fw-control identify` | `PASS`: Board `Hailo-8`, Architecture `HAILO8`, Firmware `4.23.0`, `hailo-all 5.1.1` |
+| Live YOLOv8s inference (`yolov8s_h8.hef`) | **304.02 FPS** streaming (3,042 frames in 10 s, 2988.67 Mbit/s send / 2969.99 Mbit/s recv); **6.66 ms** HW latency (521 frames in 5 s) |
+| Thermals & power finding | `35.6 C` idle -> `43.3 C` post-benchmark; `throttled=0x0` at idle, `0x50000` historical under-voltage under 304 FPS burst on 5 V / 3 A bench USB-C brick (confirms need for 5 V / 5 A Pololu carrier rail) |
+
 ## 9. Still not verified
 
 - OpenDroneID firmware build for the Pixhawk 6C (`docs/04` commands not yet run).
-- Carrier board power stages, Raspberry Pi 5 + Hailo-8 TELEM2 link, MTF-01P, ELRS receiver, Remote ID module, and real transmitter switches.
+- Carrier board power stages, Raspberry Pi 5 to Pixhawk 6C `TELEM2` UART link, OV9281 CSI camera, MTF-01P, ELRS receiver, Remote ID module, and real transmitter switches.
 - Outdoor GPS fix, compass/accelerometer calibration, and battery discharge curves under real 4S load.
 - First hover and flight tests.
