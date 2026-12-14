@@ -1,0 +1,17 @@
+# Hardware bench verification: Holybro Remote ID Module (SKU 21514) on Pixhawk 6C CAN1 DroneCAN
+date_utc: 2026-12-14T22:40:22Z
+link: Holybro Remote ID Module (21514, 2.4 GHz antenna attached) -> Pixhawk 6C CAN1 (4-pin JST-GH DroneCAN) -> USB (COM5)
+scope: live DroneCAN node allocation, NodeStatus, GetNodeInfo, and RemoteID ArmStatus frames on CAN1 (ArduCopter 4.7.3-official; OpenDroneID firmware build and UAS/Operator ID provisioning deferred to outdoor flight prep)
+
+## 1. Active CAN1 parameters verified on Pixhawk 6C
+CAN_P1_DRIVER: 1.0 (Driver 1)
+CAN_D1_PROTOCOL: 1.0 (DroneCAN)
+CAN_D1_UC_NODE: 10.0 (Pixhawk 6C local DroneCAN node ID)
+CAN_D1_UC_POOL: 16384.0
+
+## 2. Live DroneCAN CAN1 enumeration and GetNodeInfo (5 s capture)
+detected_can_nodes: [10 (Pixhawk 6C), 125 (Holybro Remote ID via DroneCAN DNA)]
+get_node_info_response_bytes: 67
+get_node_info_name: ArduPilot RemoteIDModule
+node_125_node_status_id_341_frames: 5 (uptime_s=33..37, health=0 OK, mode=0 OPERATIONAL)
+node_125_remoteid_arm_status_id_20035_frames: 30 (dronecan.remoteid.ArmStatus)

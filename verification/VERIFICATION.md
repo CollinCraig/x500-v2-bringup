@@ -286,9 +286,19 @@ Transcript: `hw_bench_mtf01p_20261214.txt`.
 | Static ceiling baseline (6 s) | `59` live `DISTANCE_SENSOR` / `RANGEFINDER` frames at `1.94` to `1.96 m` (bounds `0.08` to `12.0 m`); `58` `OPTICAL_FLOW` frames (`0, 0`, quality `27` to `29`) |
 | Dynamic hand-pass verification (6 s) | `62` live `RANGEFINDER` frames cleanly tracking hand passes between `0.32 m` and `1.97 m`; `61` `OPTICAL_FLOW` frames with quality up to `72` and signed `flow_y` motion (`-1` / `+1`) |
 
+### 8.5 Holybro Remote ID Module (SKU 21514) on Pixhawk 6C `CAN1` DroneCAN (2026-12-14)
+
+Transcript: `hw_bench_remoteid_can1_20261214.txt`.
+
+| Check | Result |
+| --- | --- |
+| DroneCAN bus bring-up (`CAN1`) | `CAN_P1_DRIVER=1`, `CAN_D1_PROTOCOL=1`, `CAN_D1_UC_NODE=10`; dynamic node allocation assigned node `125` to the Holybro Remote ID module |
+| Live `uavcan.protocol.GetNodeInfo` | `67`-byte response from node `125`: `ArduPilot RemoteIDModule` |
+| Live `NodeStatus` & `RemoteID` frames (5 s) | `5` `NodeStatus` (`341`) frames (`uptime_s=33..37`, `health=0 OK`, `mode=0 OPERATIONAL`) + `30` `dronecan.remoteid.ArmStatus` (`20035`) frames |
+
 ## 9. Still not verified
 
-- OpenDroneID firmware build for the Pixhawk 6C (`docs/04` commands not yet run).
-- Carrier board power stages, Raspberry Pi 5 to Pixhawk 6C `TELEM2` UART link, ELRS receiver, Remote ID DroneCAN enumeration, and real transmitter switches.
+- OpenDroneID firmware build (`DID_*` parameters) and UAS/Operator ID provisioning for the Pixhawk 6C (`docs/04` commands not yet run).
+- Carrier board power stages, Raspberry Pi 5 to Pixhawk 6C `TELEM2` UART link, ELRS receiver, and real transmitter switches.
 - Outdoor GPS fix, compass/accelerometer calibration, and battery discharge curves under real 4S load.
 - First hover and flight tests.
