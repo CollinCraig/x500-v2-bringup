@@ -1,0 +1,11 @@
+# Hardware bench verification: Wireless 915 MHz SiK Telemetry Radio V3 + Holybro M10 V2 GPS
+date_utc: 2026-12-14T20:43:45Z
+link: Holybro Pixhawk 6C TELEM1 (57600 baud) <-> Holybro SiK Radio V3 915 MHz RF <-> Ground Radio FT231X USB (COM7:57600)
+scope: wireless RF telemetry and GPS1/compass bench check indoors (zero battery, zero motors, zero props)
+firmware_over_sik915: ArduCopter 4.7.3-official (d9c5097c)
+wireless_heartbeats_6s: 6
+wireless_attitude_frames_6s: 98
+gps_raw_int_samples: 12 (last=(1, 0, 9999))
+radio_status_samples: 0 (last_rssi_remrssi_noise_remnoise_rxerr_fixed=None)
+detected_compass_and_gps_params: {'COMPASS_DEV_ID': 658953, 'COMPASS_DEV_ID2': 658433, 'COMPASS_DEV_ID3': 0, 'GPS1_TYPE': 1}
+lua_named_value_float_over_rf: {'SBG_PCT': 0.0, 'SBG_VREST': 0.085, 'SBG_LOAD': 100.0}

@@ -244,9 +244,19 @@ external sensors.
 | Dual-IMU EKF3 alignment | `EKF3 IMU0` + `IMU1` tilt and `MAG0` yaw alignment complete (`attitude, velocity_horiz, velocity_vert, pos_vert_abs, const_pos_mode`) |
 | Unattached subsystems (fail-closed) | MTF-01P, ELRS RC, GPS fix, calibration, and 4S pack voltage honestly reported FAIL/SKIP/WARN on bare USB |
 
+### 8.1 Wireless 915 MHz SiK Radio V3 + Holybro M10 V2 GPS bench run (2026-12-14)
+
+Transcript: `hw_bench_sik915_m10gps_20261214.txt`.
+
+| Check | Result |
+| --- | --- |
+| Holybro M10 V2 GPS on `GPS1` | Auto-detected by ArduCopter 4.7.3 (`GPS 1: u-blox saving config`), 12 live `GPS_RAW_INT` frames in 6 s (indoor `No Fix` expected) |
+| Dual magnetometers detected | `COMPASS_DEV_ID=658953` (external M10 V2 compass) + `COMPASS_DEV_ID2=658433` (internal Pixhawk 6C compass) |
+| Holybro SiK Telemetry Radio V3 (`TELEM1` @ 57600) | RF link locked (solid green both sides); 98 live `ATTITUDE` frames + 6 `HEARTBEAT` frames + live `SBG_*` `NAMED_VALUE_FLOAT` received wirelessly over 915 MHz (`COM7:57600`) |
+
 ## 9. Still not verified
 
 - OpenDroneID firmware build for the Pixhawk 6C (`docs/04` commands not yet run).
 - Carrier board power stages, Raspberry Pi 5 + Hailo-8 TELEM2 link, MTF-01P, ELRS receiver, Remote ID module, and real transmitter switches.
-- Battery discharge curves and internal resistance values under real 4S flight load.
+- Outdoor GPS fix, compass/accelerometer calibration, and battery discharge curves under real 4S load.
 - First hover and flight tests.
