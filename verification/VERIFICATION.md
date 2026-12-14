@@ -266,9 +266,19 @@ Transcript: `hw_bench_pi5_hailo8_20261214.txt`.
 | Live YOLOv8s inference (`yolov8s_h8.hef`) | **304.02 FPS** streaming (3,042 frames in 10 s, 2988.67 Mbit/s send / 2969.99 Mbit/s recv); **6.66 ms** HW latency (521 frames in 5 s) |
 | Thermals & power finding | `35.6 C` idle -> `43.3 C` post-benchmark; `throttled=0x0` at idle, `0x50000` historical under-voltage under 304 FPS burst on 5 V / 3 A bench USB-C brick (confirms need for 5 V / 5 A Pololu carrier rail) |
 
+### 8.3 OV9281 Global Shutter CSI Camera + live Hailo-8 vision pipeline (2026-12-14)
+
+Transcript: `hw_bench_ov9281_hailo8_20261214.txt`.
+
+| Check | Result |
+| --- | --- |
+| OV9281 CSI-2 bring-up (`CAM/DISP 1`) | Detected via `dtoverlay=ov9281` (`ov9281@60`, `800 Mbps` CSI-2 link, `1280x800 10-bit MONO` up to `143.66 fps` R8 / `309.79 fps` 640x400) |
+| Live global-shutter capture | `348` frames in 3.0 s (`~116 FPS`) at `1280x800`; clean monochrome scene verified visually (`min=6, max=224, mean=122.83` in continuous stream; documented single-shot mode-switch frame-0 blanking quirk) |
+| Live OV9281 -> Hailo-8 YOLOv8 pipeline | `112` frames processed in 4.0 s with `0` dropped frames (`rpicam-hello` + `hailo_yolov8_inference.json`, `640x640` lores into Hailo-8), SoC at `40.6 C` |
+
 ## 9. Still not verified
 
 - OpenDroneID firmware build for the Pixhawk 6C (`docs/04` commands not yet run).
-- Carrier board power stages, Raspberry Pi 5 to Pixhawk 6C `TELEM2` UART link, OV9281 CSI camera, MTF-01P, ELRS receiver, Remote ID module, and real transmitter switches.
+- Carrier board power stages, Raspberry Pi 5 to Pixhawk 6C `TELEM2` UART link, MTF-01P, ELRS receiver, Remote ID module, and real transmitter switches.
 - Outdoor GPS fix, compass/accelerometer calibration, and battery discharge curves under real 4S load.
 - First hover and flight tests.

@@ -1,0 +1,23 @@
+# Hardware bench verification: OV9281 Global Shutter CSI Camera + Hailo-8 live vision pipeline on Raspberry Pi 5
+date_utc: 2026-12-14T22:05:00Z
+host: Raspberry Pi 5 Model B Rev 1.1 (8 GB RAM, Debian 13 trixie aarch64, Linux 6.18.65+rpt-rpi-2712)
+camera: OV9281 1MP Monochrome Global Shutter CSI Camera (110 deg FOV, 22-pin FPC on CAM/DISP 1, I2C addr 0x60)
+overlay: camera_auto_detect=0, dtoverlay=ov9281 (libcamera v0.8.0+rpt20261104, PiSP tuning ov9281_mono.json)
+npu: Hailo-8 AI HAT+ (26 TOPS, /dev/hailo0, hailo-all 5.1.1, rpicam-apps-hailo-postprocess 1.15.0-1)
+
+## 1. Sensor enumeration (rpicam-hello --list-cameras)
+sensor: ov9281 [1280x800 10-bit MONO] (/base/axi/pcie@1000120000/rp1/i2c@80000/ov9281@60)
+csi2_link_rate: 800 Mbps (rp1-cfe DW dphy Host HW v1.20, PiSP FE HW v0.1)
+modes_r8: 640x400 @ 309.79 fps, 1280x720 @ 171.79 fps, 1280x800 @ 143.66 fps
+modes_r10_csi2p: 640x400 @ 247.83 fps, 1280x720 @ 137.42 fps, 1280x800 @ 114.93 fps
+
+## 2. Live global-shutter capture verification
+high_speed_1280x800_3s_frames: 348 (~116.0 FPS sustained over CSI-2)
+mjpeg_1280x800_2s_frames: 53 (last frame luminance min=6, max=224, mean=122.83; sharp focus verified visually)
+engineering_note: rpicam-still single-shot mode switch (640x400 viewfinder -> 1280x800 still) returns black frame #0 on OV9281; continuous stream capture (rpicam-vid / picamera2) produces clean exposed global-shutter frames immediately.
+
+## 3. Live OV9281 CSI -> Hailo-8 YOLOv8 post-process pipeline
+command: rpicam-hello --nopreview -t 4000 --viewfinder-width 1280 --viewfinder-height 800 --post-process-file /usr/share/rpi-camera-assets/hailo_yolov8_inference.json --lores-width 640 --lores-height 640
+frames_displayed_4s: 112
+frames_dropped: 0
+soc_temp_post_pipeline_c: 40.6
