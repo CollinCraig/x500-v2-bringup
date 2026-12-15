@@ -61,8 +61,8 @@ mode is GUIDED and no heartbeat from the companion arrives for longer than
 | Each mode is refused | Tries again each second | `WDG: mode change refused, retry every 1 s` (one time) |
 
 "Battery low" is one of these: a battery failsafe is active, the filtered
-voltage is at or below `BATT_LOW_VOLT`, or the remaining capacity is at or
-below `BATT_LOW_MAH`.
+voltage stays at or below `BATT_LOW_VOLT` for 3 s, or the remaining capacity is
+at or below `BATT_LOW_MAH`.
 
 Rules:
 
@@ -124,19 +124,22 @@ on the Li-ion curve (measured in SITL).
 | `SBG: load back to normal` | info | Load is normal again |
 | `SBG: reserve recovered 24%` | info | Reserve is 3 percent or more above the level |
 | `SBG: critical reserve, switching to RTL` | critical | Only with `SBG_ACTION` 1 or 2 |
+| `SBG: cell floor 5s, switching to LAND` | critical | Stage-2 escalation when the loaded cell floor holds for 5 s (`SBG_ACTION` 1 or 2) |
+| `SBG: batt resistance clamped to 5-150 mOhm` | warning | One-time notice when `SBG_RES_MOHM` is 0 and the autopilot resistance estimate is out of range |
+| `SBG: sag comp capped at 0.50 V/cell` | warning | One-time notice when estimated sag compensation is capped at 0.50 V per cell |
 
 | Parameter | Default | Range | Function |
 | --- | --- | --- | --- |
 | `SBG_ENABLE` | 1 | 0 or 1 | 0: off. 1: on |
 | `SBG_CHEM` | 0 | 0 or 1 | 0: LiPo. 1: Li-ion. Selects the curve and the chemistry defaults |
 | `SBG_CELLS` | 4 | 1 to 12 | Cells in series |
-| `SBG_RES_MOHM` | 0 | 0 to 500 | Pack resistance with leads, in mOhm. 0 uses the estimate of the autopilot |
+| `SBG_RES_MOHM` | 0 | 0 to 500 | Pack resistance with leads, in mOhm. 0 uses the autopilot estimate, clamped to 5 to 150 mOhm |
 | `SBG_WARN_PCT` | 20 | 5 to 60 | Reserve warning level, in percent |
 | `SBG_CRIT_PCT` | 10 | 2 to 40 | Reserve critical level, in percent |
 | `SBG_WIND_PCT` | 130 | 0 to 300 | Power in percent of hover that is a high load. 0: load tracking off. The level factor is the load ratio, 2.0 maximum |
 | `SBG_SAG_MV` | 0 | 0 to 1000 | Sag alert level for each cell, in mV. 0 uses the default: 300 LiPo, 500 Li-ion |
 | `SBG_FLOOR_MV` | 0 | 0 to 4000 | Lowest permitted cell voltage under load, in mV. 0 uses the default: 3300 LiPo, 2900 Li-ion |
-| `SBG_ACTION` | 0 | 0, 1, 2 | Action at critical in flight. 0: message only. 1: RTL, or LAND if RTL is refused. 2: LAND. One time for each flight. Never from RTL or LAND |
+| `SBG_ACTION` | 0 | 0, 1, 2 | Action at critical in flight. 0: message only. 1: RTL, or LAND if RTL is refused. 2: LAND. Re-arms 30 s after leaving RTL/LAND while critical; escalates to LAND if the loaded cell floor holds for 5 s |
 | `SBG_REPEAT_S` | 30 | 5 to 300 | Time between repeats of an active alert, in s |
 | `SBG_TELEM` | 1 | 0 or 1 | 1: sends `SBG_PCT`, `SBG_VREST` and `SBG_LOAD` as NAMED_VALUE_FLOAT each second |
 

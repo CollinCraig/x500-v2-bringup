@@ -501,7 +501,7 @@ def scenario_watchdog(rec: Recorder) -> dict:
         crt_volt = gcs.get_param("BATT_CRT_VOLT")
         gcs.set_param("SIM_BATT_VOLTAGE", 14.5)
         gcs.wait(lambda: battery_volts(gcs) < low_volt, 6.0, "battery voltage below BATT_LOW_VOLT", others)
-        spin(2.5, gcs, comp)
+        spin(5.5, gcs, comp)
         volts = battery_volts(gcs)
         rec.log(f"simulated pack lowered: {volts:.2f} V measured (BATT_LOW_VOLT {low_volt:g}, BATT_CRT_VOLT {crt_volt:g})")
         rec.check(crt_volt < volts < low_volt, "measured voltage is below the low threshold and above the critical threshold")

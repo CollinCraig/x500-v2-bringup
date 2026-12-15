@@ -256,6 +256,28 @@ def test_watchdog_short_voltage_dip_is_filtered():
     assert sim.sim.mode == LOITER
 
 
+def test_watchdog_one_second_voltage_dip_at_loss_picks_loiter():
+    sim = watchdog()
+    fly_guided(sim, 4000)
+    # Hard maneuver pulls loaded voltage well below 14.4 V right as companion dies,
+    # pushing volt_filt under 14.4 V for ~1.2 s (< 3 s persistence window).
+    sim.sim.batt.voltage = 12.8
+    sim.run_until_text("WDG: companion lost", 5000)
+    assert sim.sim.mode == LOITER
+    assert sim.set_mode_calls() == [LOITER]
+
+
+def test_watchdog_sustained_three_second_low_voltage_lands():
+    sim = watchdog()
+    fly_guided(sim, 2000)
+    # Filtered voltage crosses below 14.4 V quickly and holds >= 3 s before loss.
+    sim.sim.batt.voltage = 13.5
+    fly_guided(sim, 4000)
+    sim.run_until_text("WDG: companion lost", 5000)
+    assert sim.sim.mode == LAND
+    assert sim.set_mode_calls() == [LAND]
+
+
 def test_watchdog_falls_back_to_land_when_loiter_is_refused():
     sim = watchdog()
     sim.sim.refuse_modes[LOITER] = True
@@ -438,6 +460,35 @@ def test_guard_uses_the_autopilot_resistance_estimate_when_res_is_zero():
     sim.sim.batt.resistance = 0.028
     hover(sim, 16.60 - 18 * 0.028, 18.0, 15000)
     assert sim.named("SBG_VREST") == pytest.approx(4.150, abs=0.005)
+    assert sim.count_text("SBG: batt resistance clamped") == 0
+
+
+def test_guard_clamps_runaway_high_autopilot_resistance_estimate():
+    sim = guard(LIPO, SBG_RES_MOHM=0)
+    sim.sim.batt.resistance = 0.500  # 500 mOhm runaway estimate -> clamped to 150 mOhm
+    # 14.20 V loaded (3.55 V/cell) at 10 A: with 150 mOhm clamp, sag = 0.375 V/cell -> rest = 3.925 V/cell
+    # (unclamped 500 mOhm would add 1.25 V/cell -> bogus 4.80 V/cell / 100%).
+    hover(sim, 14.20, 10.0, 15000)
+    assert sim.named("SBG_VREST") == pytest.approx(3.55 + 10.0 * 0.150 / 4.0, abs=0.01)
+    assert sim.count_text("SBG: batt resistance clamped to 5-150 mOhm") == 1
+
+
+def test_guard_clamps_low_positive_autopilot_resistance_estimate():
+    sim = guard(LIPO, SBG_RES_MOHM=0)
+    sim.sim.batt.resistance = 0.001  # 1 mOhm -> clamped up to 5 mOhm
+    hover(sim, 16.0, 20.0, 15000)
+    assert sim.named("SBG_VREST") == pytest.approx(4.0 + 20.0 * 0.005 / 4.0, abs=0.005)
+    assert sim.count_text("SBG: batt resistance clamped to 5-150 mOhm") == 1
+
+
+def test_guard_caps_sag_compensation_at_half_volt_per_cell():
+    sim = guard(LIION, SBG_RES_MOHM=100)
+    # 24 A * 0.100 Ohm / 4 cells = 0.60 V/cell raw sag -> compensation capped at 0.50 V/cell,
+    # while Li-ion sag stress alert (> 500 mV/cell) still triggers.
+    hover(sim, 12.80, 24.0, 15000)
+    assert sim.named("SBG_VREST") == pytest.approx(3.20 + 0.50, abs=0.01)
+    assert sim.count_text("SBG: sag comp capped at 0.50 V/cell") == 1
+    assert sim.count_text("pack stressed") >= 1
 
 
 def test_guard_lipo_warning_then_critical():
@@ -591,6 +642,63 @@ def test_guard_action_rtl_once():
     sim.sim.mode = LOITER  # the pilot takes over again
     sim.run(10000)
     assert sim.set_mode_calls() == [RTL]
+
+
+def test_guard_action_rearms_after_grace_period_when_leaving_rtl():
+    sim = guard(LIPO, SBG_ACTION=1)
+    sim.sim.mode = LOITER
+    sim.sim.batt.remaining_pct = 8
+    hover(sim, 15.8, 17.0, 6000)
+    assert sim.set_mode_calls() == [RTL]
+    # Pilot or companion leaves RTL while reserve stays critical: respected for 30 s, then re-armed.
+    sim.sim.mode = LOITER
+    sim.run(28000)
+    assert sim.set_mode_calls() == [RTL]
+    sim.run(4000)
+    assert sim.set_mode_calls() == [RTL, RTL]
+    assert sim.sim.mode == RTL
+
+
+def test_guard_action_cancelled_pilot_rtl_rearms_after_grace_period():
+    sim = guard(LIPO, SBG_ACTION=1)
+    sim.sim.mode = RTL  # already in RTL when critical hits
+    sim.sim.batt.remaining_pct = 8
+    hover(sim, 15.8, 17.0, 6000)
+    assert sim.set_mode_calls() == []
+    sim.sim.mode = LOITER  # pilot cancels RTL while still critical
+    sim.run(28000)
+    assert sim.set_mode_calls() == []
+    sim.run(4000)
+    assert sim.set_mode_calls() == [RTL]
+    assert sim.sim.mode == RTL
+
+
+def test_guard_stage2_cell_floor_forces_land_past_stage1_latch():
+    sim = guard(LIPO, SBG_ACTION=1)
+    sim.sim.mode = LOITER
+    sim.sim.batt.remaining_pct = 8
+    hover(sim, 15.8, 17.0, 6000)
+    assert sim.set_mode_calls() == [RTL]
+    # Pilot leaves RTL and loaded cell voltage drops under 3.30 V floor (3.20 V/cell = 12.8 V).
+    sim.sim.mode = LOITER
+    hover(sim, 12.8, 17.0, 4000)  # under 5 s hold: no stage-2 LAND yet
+    assert sim.set_mode_calls() == [RTL]
+    hover(sim, 12.8, 17.0, 2000)  # passes 5 s hold: escalates to LAND regardless of action_done
+    assert sim.set_mode_calls() == [RTL, LAND]
+    assert sim.sim.mode == LAND
+    assert sim.count_text("SBG: cell floor 5s, switching to LAND") == 1
+
+
+def test_guard_stage2_cell_floor_escalates_rtl_to_land():
+    sim = guard(LIPO, SBG_ACTION=1)
+    sim.sim.mode = RTL
+    hover(sim, 12.8, 17.0, 6000)  # 3.20 V/cell under load for > 5 s while in RTL
+    assert sim.set_mode_calls() == [LAND]
+    assert sim.sim.mode == LAND
+    assert sim.count_text("SBG: cell floor 5s, switching to LAND") == 1
+    # Staying in LAND must not trigger repeated set_mode calls.
+    hover(sim, 12.8, 17.0, 10000)
+    assert sim.set_mode_calls() == [LAND]
 
 
 def test_guard_action_falls_back_to_land():

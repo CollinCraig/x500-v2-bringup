@@ -25,6 +25,7 @@ local PARAM_TABLE_PREFIX = "WDG_"
 
 local UPDATE_MS = 100
 local RETRY_MS = 1000
+local LOW_VOLT_HOLD_MS = 3000 -- filtered voltage must stay low this long
 local HEARTBEAT_MSGID = 0
 local RX_QUEUE_LEN = 20
 local MAX_MSGS_PER_UPDATE = 20
@@ -114,6 +115,7 @@ local next_retry_ms = 0       -- earliest time of the next mode change attempt
 local retry_reported = false  -- one failure message per trip
 local lost_reported = false   -- true while the companion is known to be lost
 local volt_filt = nil         -- low-pass battery voltage
+local low_volt_since_ms = nil -- start of sustained low filtered voltage
 
 local function mode_name(mode)
    return MODE_NAMES[mode] or string.format("mode %d", mode)
@@ -159,9 +161,10 @@ local function read_heartbeats()
    end
 end
 
-local function update_voltage_filter()
+local function update_voltage_filter(now_ms)
    local volt = battery:voltage(0)
    if volt == nil or volt <= 0 then
+      low_volt_since_ms = nil
       return
    end
    if volt_filt == nil then
@@ -170,18 +173,25 @@ local function update_voltage_filter()
       -- about 1 s time constant at the 100 ms update rate
       volt_filt = volt_filt + 0.1 * (volt - volt_filt)
    end
+   local low_volt = BATT_LOW_VOLT:get()
+   if low_volt ~= nil and low_volt > 0 and volt_filt <= low_volt then
+      if low_volt_since_ms == nil then
+         low_volt_since_ms = now_ms
+      end
+   else
+      low_volt_since_ms = nil
+   end
 end
 
 -- true when the battery is at or below the low thresholds
-local function battery_is_low()
+local function battery_is_low(now_ms)
    if battery:num_instances() < 1 then
       return false
    end
    if battery:has_failsafed() then
       return true
    end
-   local low_volt = BATT_LOW_VOLT:get()
-   if low_volt ~= nil and low_volt > 0 and volt_filt ~= nil and volt_filt <= low_volt then
+   if low_volt_since_ms ~= nil and (now_ms - low_volt_since_ms) >= LOW_VOLT_HOLD_MS then
       return true
    end
    local low_mah = BATT_LOW_MAH:get()
@@ -197,7 +207,7 @@ end
 
 -- one attempt to leave GUIDED. Returns true when the vehicle changed mode.
 local function act(now_ms, silence_ms)
-   local low = battery_is_low()
+   local low = battery_is_low(now_ms)
    local target = math.floor(low and WDG_LOWB_MODE:get() or WDG_ACT_MODE:get())
    local reason
    if silence_ms == nil then
@@ -229,7 +239,7 @@ end
 local function update()
    local now_ms = millis():toint()
    read_heartbeats()
-   update_voltage_filter()
+   update_voltage_filter(now_ms)
 
    if WDG_ENABLE:get() < 1 then
       guided_since_ms = nil

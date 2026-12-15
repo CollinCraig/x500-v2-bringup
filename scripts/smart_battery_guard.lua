@@ -53,8 +53,13 @@ local BASE_SETTLE_S = 10.0 -- flight time before the baseline is trusted
 local DEBOUNCE_S = 2.0     -- a level must hold this long before it is reported
 local SAG_HOLD_S = 3.0
 local WIND_HOLD_S = 5.0
-local HYST_PCT = 3.0       -- reserve must recover this far to clear a level
+local FLOOR_LAND_HOLD_S = 5.0 -- loaded cell floor duration before stage-2 LAND
+local ACTION_REARM_S = 30.0   -- grace period after leaving RTL/LAND before re-arming
+local HYST_PCT = 3.0          -- reserve must recover this far to clear a level
 local LOAD_FACTOR_MAX = 2.0
+local RES_EST_MIN_OHM = 0.005 -- lower bound for autopilot resistance estimate (5 mOhm)
+local RES_EST_MAX_OHM = 0.150 -- upper bound for autopilot resistance estimate (150 mOhm)
+local SAG_CELL_MAX_V = 0.50   -- cap on sag compensation added to resting voltage per cell
 
 --[[
   Resting (no load) voltage per cell against state of charge in percent.
@@ -178,7 +183,7 @@ local SBG_FLOOR_MV = bind_add_param("FLOOR_MV", 9, 0)
 --[[
   // @Param: SBG_ACTION
   // @DisplayName: Action at critical
-  // @Description: Mode change when the reserve is critical in flight. It acts once per flight and never from RTL or LAND.
+  // @Description: Mode change when the reserve is critical in flight. Re-arms 30 s after leaving RTL/LAND, and escalates to LAND if the loaded cell floor holds for 5 s.
   // @Values: 0:Warn only,1:RTL (LAND if RTL is refused),2:LAND
 --]]
 local SBG_ACTION = bind_add_param("ACTION", 10, 0)
@@ -215,6 +220,12 @@ local wind_s = 0.0
 local wind_active = false
 local last_wind_msg_ms = 0
 local action_done = false
+local rearm_s = 0.0
+local floor_s = 0.0
+local floor_land_done = false
+local floor_rearm_s = 0.0
+local res_clamp_warned = false
+local sag_cap_warned = false
 local last_telem_ms = 0
 local last_chem = nil
 
@@ -267,8 +278,18 @@ local function pack_resistance_ohm()
       return mohm / 1000.0
    end
    local estimate = battery:get_resistance(BATT_INSTANCE)
-   if estimate == nil or estimate < 0 then
+   if estimate == nil or estimate <= 0 then
       return 0
+   end
+   if estimate < RES_EST_MIN_OHM or estimate > RES_EST_MAX_OHM then
+      if not res_clamp_warned then
+         gcs:send_text(MAV_SEVERITY.WARNING, "SBG: batt resistance clamped to 5-150 mOhm")
+         res_clamp_warned = true
+      end
+      if estimate < RES_EST_MIN_OHM then
+         return RES_EST_MIN_OHM
+      end
+      return RES_EST_MAX_OHM
    end
    return estimate
 end
@@ -296,25 +317,63 @@ local function report_level(now_ms, reserve, rest_cell, floor_hit, loaded_cell)
    last_level_msg_ms = now_ms
 end
 
-local function escalate()
+local function escalate(floor_hit)
    local action = math.floor(SBG_ACTION:get())
-   if action_done or action < 1 then
+   if action < 1 then
       return
    end
    if not arming:is_armed() or not vehicle:get_likely_flying() then
       return
    end
    local mode = vehicle:get_mode()
+
+   -- Stage 2: sustained loaded cell floor commands LAND regardless of stage-1 latch
+   if floor_hit and floor_s >= FLOOR_LAND_HOLD_S then
+      if mode == MODE_LAND then
+         floor_land_done = true
+         floor_rearm_s = 0.0
+         return
+      end
+      if floor_land_done then
+         floor_rearm_s = floor_rearm_s + DT
+         if floor_rearm_s < ACTION_REARM_S then
+            return
+         end
+         floor_land_done = false
+         floor_rearm_s = 0.0
+      end
+      if vehicle:set_mode(MODE_LAND) then
+         gcs:send_text(MAV_SEVERITY.CRITICAL, "SBG: cell floor 5s, switching to LAND")
+         floor_land_done = true
+         action_done = true
+         rearm_s = 0.0
+         floor_rearm_s = 0.0
+      end
+      return
+   end
+
+   -- Stage 1: critical reserve commands RTL (or LAND), with grace-period re-arm
    if mode == MODE_RTL or mode == MODE_LAND then
       action_done = true
+      rearm_s = 0.0
       return
+   end
+   if action_done then
+      rearm_s = rearm_s + DT
+      if rearm_s < ACTION_REARM_S then
+         return
+      end
+      action_done = false
+      rearm_s = 0.0
    end
    if action == 1 and vehicle:set_mode(MODE_RTL) then
       gcs:send_text(MAV_SEVERITY.CRITICAL, "SBG: critical reserve, switching to RTL")
       action_done = true
+      rearm_s = 0.0
    elseif vehicle:set_mode(MODE_LAND) then
       gcs:send_text(MAV_SEVERITY.CRITICAL, "SBG: critical reserve, switching to LAND")
       action_done = true
+      rearm_s = 0.0
    end
 end
 
@@ -341,8 +400,16 @@ local function update()
    end
    local resistance = pack_resistance_ohm()
    local sag_cell = amps * resistance / cells
+   local sag_comp = sag_cell
+   if sag_comp > SAG_CELL_MAX_V then
+      sag_comp = SAG_CELL_MAX_V
+      if not sag_cap_warned then
+         gcs:send_text(MAV_SEVERITY.WARNING, "SBG: sag comp capped at 0.50 V/cell")
+         sag_cap_warned = true
+      end
+   end
    local loaded_cell = volts / cells
-   rest_cell_f = lowpass(rest_cell_f, loaded_cell + sag_cell, TAU_REST)
+   rest_cell_f = lowpass(rest_cell_f, loaded_cell + sag_comp, TAU_REST)
 
    -- 2 and 3. reserve: the lower of the capacity count and the voltage bound
    local reserve = voltage_bound_pct(chem, rest_cell_f)
@@ -392,6 +459,12 @@ local function update()
       wind_active = false
       if not armed then
          action_done = false
+         rearm_s = 0.0
+         floor_s = 0.0
+         floor_land_done = false
+         floor_rearm_s = 0.0
+         res_clamp_warned = false
+         sag_cap_warned = false
       end
    end
 
@@ -408,6 +481,13 @@ local function update()
       floor_mv = DEFAULT_FLOOR_MV[chem]
    end
    local floor_hit = loaded_cell * 1000 < floor_mv
+   if flying and floor_hit then
+      floor_s = floor_s + DT
+   else
+      floor_s = 0.0
+      floor_land_done = false
+      floor_rearm_s = 0.0
+   end
 
    -- 5. alert level with debounce and hysteresis
    local wanted = LEVEL_OK
@@ -441,7 +521,10 @@ local function update()
       report_level(now_ms, reserve, rest_cell_f, floor_hit, loaded_cell)
    end
    if level == LEVEL_CRIT then
-      escalate()
+      escalate(floor_hit)
+   else
+      action_done = false
+      rearm_s = 0.0
    end
 
    -- sag alert
