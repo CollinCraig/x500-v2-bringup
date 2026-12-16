@@ -21,18 +21,26 @@ The pipeline has three layers:
 
 ## Status
 
-| Done | Where |
-| --- | --- |
-| 810 offline tests pass, 6 profiles validate with 0 errors, manifest 6 of 6 | This repo, `pytest -m "not sitl"` |
-| Bare Pixhawk 6C on USB, ArduCopter 4.7.3: 165 of 165 profile parameters matched, both scripts booted with 0 Lua errors | [VERIFICATION.md](verification/VERIFICATION.md) section 8 |
-| SiK radio, M10 GPS, MTF-01P, Remote ID on CAN1, Pi 5 with Hailo-8 and OV9281, each on the bench | VERIFICATION.md sections 8.1 to 8.5 |
-| 6 of 6 SITL scenarios, 126 of 126 assertions (2026-12-08) | VERIFICATION.md section 2 |
+The airframe is unflown. Everything below is offline, simulator or bench
+work with the propellers off.
 
-That hardware check used the earlier 165-parameter profile and the earlier
-scripts. The profile now has 166 parameters (`WDG_CHAN`, and LAND on
-position 5 indoors), the scripts changed, and the SITL scenarios have not
-been run again since the safety hardening. Load the new files and run
-`x500-preflight` again before relying on either.
+- **Offline.** The profiles validate against the ArduCopter 4.7.2 metadata,
+  their hashes match the manifest, and the test suite runs in CI
+  (`pytest -m "not sitl"`).
+- **Bare Pixhawk 6C on USB, ArduCopter 4.7.3.** The profile read back as
+  expected and both Lua scripts booted without errors.
+  [VERIFICATION.md](verification/VERIFICATION.md) section 8.
+- **Sensors and links, one at a time on the bench.** SiK radio, M10 GPS,
+  MTF-01P, Remote ID on CAN1, and the Pi 5 with the Hailo-8 and OV9281.
+  VERIFICATION.md sections 8.1 to 8.5.
+- **SITL.** The failsafe scenarios passed on 2026-12-08. VERIFICATION.md
+  section 2.
+
+That hardware check used an earlier profile and earlier scripts. Since then
+the profile gained `WDG_CHAN` and moved LAND to switch position 5 indoors,
+the scripts changed, and the SITL scenarios have not been run again since
+the safety hardening. Load the new files and run `x500-preflight` again
+before relying on either.
 
 Still pending: carrier power, the Pi to Pixhawk UART on TELEM2, the ELRS
 receiver and real transmitter switches, outdoor GPS fix, calibration,

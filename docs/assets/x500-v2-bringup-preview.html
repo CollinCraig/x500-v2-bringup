@@ -3,14 +3,13 @@
   Source for docs/assets/x500-v2-bringup-preview.png. Same visual family as
   mavguard-rs/docs/assets/mavguard-preview.html.
 
-  Every number comes from the repo:
-    - 769 passed, 1 skipped: `pytest -m "not sitl" -q`, local run on 2026-12-16
-    - 6 files, 276 lines, 0 errors, 5687 names: `python tools/validate_params.py`
-    - 6 of 6 hashes: `python tools/profile_manifest.py` (params/MANIFEST.sha256)
-    - 20 bindings: VERIFIED_BINDINGS in tests/test_lua_static.py, checked
+  Every claim comes from the repo:
+    - profiles validate: `python tools/validate_params.py`
+    - hashes match: `python tools/profile_manifest.py` (params/MANIFEST.sha256)
+    - Lua bindings: VERIFIED_BINDINGS in tests/test_lua_static.py, checked
       against docs.lua of the ArduPilot tree at c8dd304
     - 1.5 s, 20 and 10 percent: README.md and scripts/README.md
-    - 165 of 165, 0 Lua errors, 4.7.3: verification/VERIFICATION.md section 8
+    - USB bench, no Lua errors, 4.7.3: verification/VERIFICATION.md section 8
     - SITL status and pending items: verification/VERIFICATION.md status
       notes and section 9
     - gate rows: docs/REFERENCE.md; the SIGN-OFF row lists every condition
@@ -55,7 +54,7 @@
     background: #161616; border: 1px solid #2e2e2e; border-radius: 12px;
     padding: 12px 22px 12px 18px;
   }
-  .verdict .tick { color: #22c55e; font-size: 34px; font-weight: 700; line-height: 1; }
+  .verdict .tick { color: #f59e0b; font-size: 34px; font-weight: 700; line-height: 1; }
   .label { font-size: 11.5px; letter-spacing: 1.4px; text-transform: uppercase; color: #a3a3a3; }
   .verdict .big { font-size: 28px; font-weight: 700; line-height: 1.1; }
   .verdict .note { font-size: 12.5px; color: #a3a3a3; white-space: nowrap; }
@@ -120,11 +119,11 @@
       <div class="cmd mono">$ x500-preflight --connect COM7:57600 --battery zeee --env outdoor --interactive</div>
     </div>
     <div class="verdict">
-      <div class="tick">&#10003;</div>
+      <div class="tick">!</div>
       <div>
-        <div class="label">Offline suite</div>
-        <div class="big">PASS</div>
-        <div class="note">769 passed, 1 skipped, SITL deselected</div>
+        <div class="label">Status</div>
+        <div class="big">UNFLOWN</div>
+        <div class="note">Offline, SITL and props-off bench only</div>
       </div>
     </div>
   </header>
@@ -165,18 +164,18 @@
   <section class="stats">
     <div class="card green">
       <div class="label">Param profiles</div>
-      <div class="value">6 <small>files, 276 lines</small></div>
-      <div class="detail"><b>0 validator errors</b> against ArduCopter 4.7.2 metadata, 5,687 names. SHA-256 manifest 6 of 6.</div>
+      <div class="value">6 <small>files</small></div>
+      <div class="detail"><b>Validated</b> against ArduCopter 4.7.2 parameter metadata and hashed in a SHA-256 manifest.</div>
     </div>
     <div class="card green">
       <div class="label">Lua bindings</div>
-      <div class="value">20 <small>checked</small></div>
+      <div class="value">Checked <small>per call</small></div>
       <div class="detail"><b>Every script call</b> is on a list checked against ArduPilot <span class="mono">docs.lua</span>.</div>
     </div>
     <div class="card blue">
       <div class="label">Pixhawk 6C on USB</div>
-      <div class="value">165 of 165 <small>matched</small></div>
-      <div class="detail">ArduCopter 4.7.3, both scripts booted, <b>0 Lua errors</b>. Earlier profile and scripts.</div>
+      <div class="value">Bench <small>no props</small></div>
+      <div class="detail">ArduCopter 4.7.3, profile read back, both scripts booted. <b>Earlier profile and scripts</b>, run again.</div>
     </div>
     <div class="card amber">
       <div class="label">Still pending</div>
@@ -186,7 +185,7 @@
   </section>
 
   <footer>
-    Offline numbers from local runs on 2026-12-16: <span class="mono">pytest -m "not sitl"</span>, <span class="mono">validate_params.py</span>, <span class="mono">profile_manifest.py</span>.
+    Offline checks: <span class="mono">pytest -m "not sitl"</span>, <span class="mono">validate_params.py</span>, <span class="mono">profile_manifest.py</span>.
     Hardware: bare Pixhawk 6C on USB, no battery, motors or props, 2026-12-14. Bench and offline results, not flight data.
     Unsigned MAVLink: sender IDs can be forged; the tool records the signed flag and verifies no signature.
     Selected runs and transcripts: <span class="mono">verification/VERIFICATION.md</span>

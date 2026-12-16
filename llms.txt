@@ -29,7 +29,8 @@ The optional binding comparison needs an ArduPilot source tree (ARDUPILOT_SRC).
 For simulator integration, set ARDUPILOT_SITL_BIN to a built ArduCopter binary
 and run python -m pytest -m sitl. Wiring, motor order, sensor installation and
 radio operation require physical bench checks. Keep propellers off on the bench.
-Physical bench verification and first flight are pending.
+Bench checks of the bare Pixhawk 6C and each sensor are recorded in
+verification/. Integrated bench work and first flight are pending.
 
 License: MIT for repository code and documents. The parameter metadata comes
 from ArduPilot (GPL-3.0-or-later). See LICENSE and data/README.md.
