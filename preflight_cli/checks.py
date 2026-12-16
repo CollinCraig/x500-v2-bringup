@@ -70,6 +70,10 @@ SCRIPT_ALIVE_MAX_AGE_S = 3.0
 MODE_RTL = 6
 MODE_SMART_RTL = 21
 
+# MAVLink channel of the companion in flight: TELEM2 (SERIAL2) with SERIAL0
+# and SERIAL1 on MAVLink before it. WDG_CHAN in params/x500_v2_base.param.
+WDG_FLIGHT_CHANNEL = 2
+
 # RC_CHANNELS.rssi with RSSI_TYPE 3: the signal report of the receiver
 # protocol (CRSF link statistics), 1 to 254. 0 means the autopilot has no
 # signal report from a receiver, and 255 (UINT8_MAX) is "invalid/unknown" in
@@ -622,12 +626,24 @@ def check_failsafes(params: Mapping[str, float], env: str) -> CheckResult:
     need(code("SCR_ENABLE") == 1, "SCR_ENABLE is not 1: the Lua safety scripts do not run")
     need("WDG_ENABLE" in params and code("WDG_ENABLE") == 1, "WDG_ENABLE missing or not 1: companion watchdog is not active")
     need("SBG_ENABLE" in params and code("SBG_ENABLE") == 1, "SBG_ENABLE missing or not 1: battery guard is not active")
+    # The USB bench test of the watchdog (scripts/README.md) sets WDG_CHAN 0
+    # and WDG_ARMED_ONLY 0. Neither value may reach a flight sign-off.
+    need(
+        "WDG_CHAN" in params and code("WDG_CHAN") == WDG_FLIGHT_CHANNEL,
+        f"WDG_CHAN missing or not {WDG_FLIGHT_CHANNEL}: the watchdog does not listen to the companion on TELEM2 "
+        f"(USB bench value left in?). Set WDG_CHAN,{WDG_FLIGHT_CHANNEL}",
+    )
+    need(
+        "WDG_ARMED_ONLY" in params and code("WDG_ARMED_ONLY") == 1,
+        "WDG_ARMED_ONLY missing or not 1: the watchdog acts while disarmed (USB bench value left in?). "
+        "Set WDG_ARMED_ONLY,1",
+    )
     data = {
         name: params.get(name)
         for name in (
             "FS_THR_ENABLE", "FS_GCS_ENABLE", "FS_EKF_ACTION", "FS_EKF_THRESH", "BATT_FS_LOW_ACT", "BATT_FS_CRT_ACT",
             "BATT_LOW_VOLT", "BATT_CRT_VOLT", "BATT_LOW_MAH", "BATT_CRT_MAH", "BATT_CAPACITY",
-            "WDG_ENABLE", "WDG_TIMEOUT_MS", "SBG_ENABLE", "SBG_CHEM",
+            "WDG_ENABLE", "WDG_TIMEOUT_MS", "WDG_CHAN", "WDG_ARMED_ONLY", "SBG_ENABLE", "SBG_CHEM",
         )
     }
     if statuses:

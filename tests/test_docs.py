@@ -42,6 +42,7 @@ OLD_VALUES_DOC = "docs/06-param-version-map.md"  # quotes audit and 4.5 / 4.6 va
 OPERATOR_SET = {
     ("DID_OPTIONS", 1.0),  # before the first outdoor flight
     ("WDG_ARMED_ONLY", 0.0),  # bench test of the watchdog
+    ("WDG_CHAN", 0.0),  # USB bench test of the watchdog (scripts/README.md)
     ("LOG_DISARMED", 1.0),  # optical flow rock test
     ("FLOW_ORIENT_YAW", 18000.0),
     ("FLOW_ORIENT_YAW", 9000.0),

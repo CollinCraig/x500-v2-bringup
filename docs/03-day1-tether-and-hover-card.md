@@ -114,9 +114,12 @@ Before each GUIDED flight:
    starts with the stick position that it finds. A stick at the bottom makes
    the vehicle descend.
 2. Keep the throttle stick in the centre for the whole time in GUIDED.
-3. Ground test, disarmed, propellers OFF, outdoors with a GPS position (GUIDED
-   needs a position): set `WDG_ARMED_ONLY,0`. Select GUIDED. Stop the
-   companion. The mode must change within 2 s. Set `WDG_ARMED_ONLY,1` again.
+3. Ground test, disarmed, propellers OFF, outdoors with a GPS position and
+   the LiPo connected, the Pi on TELEM2: set `WDG_ARMED_ONLY,0`. Select
+   GUIDED. Stop the companion. The mode must change to LOITER within 2 s.
+   Without a valid pack voltage the watchdog picks LAND instead. Set
+   `WDG_ARMED_ONLY,1` again. For the Pi on USB see the USB bench test in
+   scripts/README.md.
 
 ## 7. Battery messages in flight
 
