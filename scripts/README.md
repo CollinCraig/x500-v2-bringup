@@ -74,23 +74,27 @@ two values change, and they must go back before any vehicle run.
 1. Copy `companion_watchdog.lua` and `smart_battery_guard.lua` from this
    repository to `/APM/scripts/` on the SD card. Replace the old copies.
    Scripts from before 2026-12-16 have no `WDG_CHAN` and no alive counter.
-2. Put the SD card back and reboot. These two messages must show:
+2. Put the SD card back. Load the full profile in this order:
+   `params/x500_v2_base.param`, the battery file, the environment file. It
+   sets `SCR_ENABLE,1` and the script memory. Write, then reboot.
+3. After that reboot, these two messages must show:
    `WDG: companion watchdog ready sys 1 comp 191` and
    `SBG: battery guard ready, LiPo 4S` (`Li-ion 4S` with the Auline pack
    settings).
-3. Load the full profile in this order: `params/x500_v2_base.param`, the
-   battery file, the environment file. Write, then reboot.
 4. Load the same three files a second time. Write, then reboot. The new
    script parameters (`WDG_CHAN` is one) exist only after the scripts have
-   run once, so the first load cannot set them.
+   run once (step 3), so the first load cannot set them.
 5. The three files hold 166 different parameters (172 with
    `opendroneid_template.param`). The second load must write all of them
    with no error.
 6. Bench values, for this USB test only: set `WDG_CHAN,0` and
    `WDG_ARMED_ONLY,0`. Write. No reboot is needed: the script reads both
    values every 100 ms.
-7. Start the companion program on the Pi. It must send a HEARTBEAT at 1 Hz
-   or faster as system 1, component 191.
+7. Start the companion program on the Pi. It must send a HEARTBEAT at 5 Hz
+   or faster (every 200 ms or less) as system 1, component 191. That is the
+   rate mavguard needs in flight (500 ms companion timeout in
+   `config/x500_v2.toml` of mavguard-rs), so a pass here also holds in the
+   air.
 8. Select GUIDED. The vehicle stays disarmed: ArduCopter accepts any mode
    while disarmed, also without a GPS position. Expect one message:
    `WDG: watching companion, timeout 1500 ms`.
@@ -183,9 +187,12 @@ companion running. The watchdog must stay quiet, and it must act when the
 companion stops. With the Pi on USB in place of TELEM2, follow
 [USB bench test](#usb-bench-test).
 
-The companion must send a HEARTBEAT at 1 Hz or faster with system ID 1 and
-component ID 191 on TELEM2. A ground station heartbeat (system 255) does not
-count.
+The companion must send a HEARTBEAT at 5 Hz or faster (every 200 ms or
+less) with system ID 1 and component ID 191 on TELEM2. This script alone
+would accept 1 Hz, but mavguard on the Pi acts after 500 ms without a
+companion heartbeat (`companion_heartbeat_timeout_ms` in mavguard-rs), so
+5 Hz is the rate that passes both. A ground station heartbeat (system 255)
+does not count.
 
 Other messages: `WDG: watching companion, timeout 1500 ms` (GUIDED entered),
 `WDG: companion heartbeat back`, `WDG: internal error: ...`.

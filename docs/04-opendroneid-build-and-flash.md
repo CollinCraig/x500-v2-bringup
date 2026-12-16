@@ -70,8 +70,14 @@ vehicle arms only when the module is ready: UAS ID set, GPS fix, operator
 location received. Props-off bench work needs no arming, so the template
 value is 1 from the first load.
 
-Outdoor sign-off: run `x500-preflight --env outdoor --opendroneid`. An
-outdoor run without `--opendroneid` is never a flight sign-off: the report
+Outdoor sign-off, with your port in place of `COM7:57600` and `auline` in
+place of `zeee` for the Li-ion pack:
+
+```
+x500-preflight --connect COM7:57600 --battery zeee --env outdoor --opendroneid --interactive
+```
+
+An outdoor run without `--opendroneid` is never a flight sign-off: the report
 lists `outdoor run without --opendroneid`. With `--opendroneid` the tool
 expects `DID_OPTIONS,1` on the vehicle, and its pre-arm check passes only
 when the module is ready, so keep the ground station connected and sending
@@ -79,9 +85,15 @@ the operator location during the run.
 
 Indoor cage: the module has no GPS fix indoors, so the vehicle does not arm
 with `DID_OPTIONS,1`. For cage flights only, set `DID_OPTIONS,0` and run
-`x500-preflight --env indoor` without `--opendroneid`. Before the next
-outdoor flight, load `opendroneid_template.param` again: an outdoor run
-with `--opendroneid` fails the parameter check while `DID_OPTIONS` is 0.
+the indoor check without `--opendroneid`:
+
+```
+x500-preflight --connect COM7:57600 --battery zeee --env indoor --interactive
+```
+
+Before the next outdoor flight, load `opendroneid_template.param` again:
+an outdoor run with `--opendroneid` fails the parameter check while
+`DID_OPTIONS` is 0.
 
 ## 6. Module set-up
 

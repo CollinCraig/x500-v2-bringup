@@ -153,9 +153,14 @@ def lua_watchdog(**overrides):
     return sim
 
 
-def guided_on_usb(sim, duration_ms: int, chan: int = 0) -> int:
-    """Disarmed in GUIDED with a companion heartbeat each second on `chan`.
-    Returns the time of the last heartbeat."""
+# The companion heartbeat period that the procedure asks for: 5 Hz, the
+# rate that also passes the 500 ms companion watchdog of mavguard in flight.
+COMPANION_PERIOD_MS = 200
+
+
+def guided_on_usb(sim, duration_ms: int, chan: int = 0, period_ms: int = COMPANION_PERIOD_MS) -> int:
+    """Disarmed in GUIDED with a companion heartbeat every period_ms on
+    `chan`. Returns the time of the last heartbeat."""
     from lua_sim import packed_message_stock
 
     sim.sim.armed = False
@@ -166,7 +171,7 @@ def guided_on_usb(sim, duration_ms: int, chan: int = 0) -> int:
         if sim.now_ms >= next_hb:
             sim.push_message(packed_message_stock(1, 191), chan)
             last = sim.now_ms
-            next_hb += 1000
+            next_hb += period_ms
         sim.step()
     return last
 
@@ -227,6 +232,36 @@ def test_m4_readme_usb_bench_test_quotes_what_the_script_sends():
     # the steps are numbered 1, 2, 3, ... with no gap
     numbers = [int(n) for n in re.findall(r"^(\d+)\. ", section, re.M)]
     assert numbers == list(range(1, len(numbers) + 1)) and len(numbers) >= 10
+
+
+def flat(text: str) -> str:
+    return re.sub(r"\s+", " ", text)
+
+
+def numbered_steps(section: str) -> dict[int, str]:
+    """{step number: step text with the line breaks folded}."""
+    parts = re.split(r"^(\d+)\. ", section, flags=re.M)
+    return {int(number): flat(body) for number, body in zip(parts[1::2], parts[2::2])}
+
+
+def test_m4_review_companion_rate_matches_the_flight_watchdog():
+    """Review BLOCK: 1 Hz passes the Lua watchdog (1500 ms) but trips the
+    500 ms companion watchdog of mavguard in flight. Every place that names
+    the companion heartbeat rate asks for 5 Hz (every 200 ms or less)."""
+    text = flat(SCRIPTS_README.read_text(encoding="utf-8"))
+    assert "HEARTBEAT at 1 Hz" not in text
+    assert text.count("HEARTBEAT at 5 Hz or faster (every 200 ms or less)") == 2
+    assert "500 ms" in flat(readme_section("USB bench test")) and "500 ms" in flat(readme_section("companion_watchdog.lua"))
+    assert 1000 // COMPANION_PERIOD_MS == 5
+
+
+def test_m4_review_startup_messages_are_expected_after_the_profile_enables_scripting():
+    steps = numbered_steps(readme_section("USB bench test"))
+    first_load = next(n for n, body in steps.items() if "Load the full profile" in body)
+    ready = next(n for n, body in steps.items() if "WDG: companion watchdog ready" in body)
+    second_load = next(n for n, body in steps.items() if "a second time" in body)
+    assert "SCR_ENABLE,1" in steps[first_load] and "reboot" in steps[first_load]
+    assert first_load < ready < second_load
 
 
 @pytest.mark.parametrize("battery", ["zeee", "auline"])
@@ -324,4 +359,11 @@ def test_l4_docs_state_the_outdoor_remote_id_rule():
     assert "| `DID_OPTIONS` | 1 |" in docs_04
     assert "outdoor run without --opendroneid" in docs_04
     assert "`--env outdoor` run without `--opendroneid`" in readme
+    # review: the command examples in docs/04 are complete and parse
+    commands = re.findall(r"^x500-preflight (.+)$", docs_04, re.M)
+    assert len(commands) >= 2
+    for command in commands:
+        args = cli.build_parser().parse_args(command.split())
+        assert args.interactive and args.connect and args.battery and args.env
+    assert any("--env outdoor --opendroneid --interactive" in command for command in commands)
     assert "--env outdoor" in cli.__doc__ and "--opendroneid with --env outdoor" in cli.__doc__
