@@ -62,8 +62,9 @@ def test_watchdog_registers_its_parameters_and_heartbeat():
     sim = watchdog()
     expected = {
         "WDG_ENABLE": 1, "WDG_SYSID": 1, "WDG_COMPID": 191, "WDG_TIMEOUT_MS": 1500,
-        "WDG_ACT_MODE": 5, "WDG_LOWB_MODE": 9, "WDG_ARMED_ONLY": 1,
+        "WDG_ACT_MODE": 5, "WDG_LOWB_MODE": 9, "WDG_ARMED_ONLY": 1, "WDG_CHAN": 2,
     }
+    assert sorted(str(n) for n in sim.sim.params.keys() if str(n).startswith("WDG_")) == sorted(expected)
     for name, value in expected.items():
         assert sim.param(name) == value
     assert sim.sim.tables[150].prefix == "WDG_"
@@ -755,13 +756,17 @@ def test_guard_is_silent_when_disabled_or_without_a_healthy_battery():
     assert none.text_strings() == []
 
 
+TELEMETRY = ("SBG_PCT", "SBG_VREST", "SBG_LOAD")
+
+
 def test_guard_telemetry_can_be_switched_off():
     sim = guard(LIPO, SBG_TELEM=0)
     settle(sim, 16.0)
-    assert int(sim.sim.named_count) == 0
+    assert sum(sim.named_count(name) for name in TELEMETRY) == 0
+    assert sim.named_count("SBG_ALIVE") >= 14  # the alive counter is not telemetry: it always runs
     on = guard(LIPO)
     settle(on, 16.0, ms=10000)
-    assert 27 <= int(on.sim.named_count) <= 30  # three values, once per second
+    assert 27 <= sum(on.named_count(name) for name in TELEMETRY) <= 30  # three values, once per second
 
 
 def test_guard_survives_an_internal_error():

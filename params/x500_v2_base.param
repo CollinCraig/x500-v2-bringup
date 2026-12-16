@@ -227,6 +227,8 @@ WDG_ENABLE,1
 # Raspberry Pi 5 MAVLink identity: system 1, component 191 (onboard computer).
 WDG_SYSID,1
 WDG_COMPID,191
+# MAVLink channel of TELEM2 (SERIAL0, SERIAL1 and SERIAL2 run MAVLink). Heartbeats on other channels do not count.
+WDG_CHAN,2
 WDG_TIMEOUT_MS,1500
 # Heartbeat lost in GUIDED: Loiter. With a low battery: Land.
 WDG_ACT_MODE,5

@@ -36,7 +36,14 @@ SBG: battery guard ready, LiPo 4S
 
 If a script has an error, the autopilot shows `Lua: Error: ...` with the file
 name and the line. `x500-preflight` reports a missing `WDG_ENABLE` or
-`SBG_ENABLE` as a failure.
+`SBG_ENABLE` as a failure. It also fails on any `Lua:`, `Scripting:` or
+`internal error` message during the run.
+
+Each script sends a counter once each second as NAMED_VALUE_FLOAT:
+`WDG_ALIVE` and `SBG_ALIVE`. `x500-preflight` fails if a counter is missing,
+does not advance, or stops before the end of the run. A script from before
+these counters (or a script that stopped) therefore fails the check: copy
+the scripts of this repository again.
 
 Each script uses one parameter table key (150 and 151). Do not run a second
 script that uses the same key.
@@ -59,10 +66,16 @@ mode is GUIDED and no heartbeat from the companion arrives for longer than
 | Companion never seen in this GUIDED entry | As above | `WDG: no companion heartbeat, GUIDED to LOITER` |
 | The first mode is refused | LAND | `WDG: companion lost 1.5 s, LOITER refused, LAND` (critical) |
 | Each mode is refused | Tries again each second | `WDG: mode change refused, retry every 1 s` (one time) |
+| `WDG_ACT_MODE` or `WDG_LOWB_MODE` is not LOITER, RTL, LAND or BRAKE | LAND | `WDG: WDG_ACT_MODE 4 not allowed, LAND` (warning, one time) |
 
 "Battery low" is one of these: a battery failsafe is active, the filtered
-voltage stays at or below `BATT_LOW_VOLT` for 3 s, or the remaining capacity is
-at or below `BATT_LOW_MAH`.
+voltage stays at or below `BATT_LOW_VOLT` for 3 s, the remaining capacity is
+at or below `BATT_LOW_MAH`, or the voltage has been invalid for 2 s.
+
+A voltage sample that is not a number, 0 V, or outside 5 to 30 V is invalid.
+It does not enter the filter and it does not restart the 3 s low-voltage
+hold. After 2 s of invalid samples the script sends `WDG: battery data
+invalid` (critical, every 5 s while armed).
 
 Rules:
 
@@ -71,6 +84,11 @@ Rules:
 - The watch starts again each time the mode becomes GUIDED. The companion
   gets one full timeout from that moment.
 - The script does not put the vehicle back into GUIDED.
+- The target mode is LOITER (5), RTL (6), LAND (9) or BRAKE (17). Any other
+  value, GUIDED included, is replaced with LAND.
+- Only a heartbeat that arrives on MAVLink channel `WDG_CHAN` counts. A
+  heartbeat with the companion IDs on another port (USB, the SiK radio) does
+  not keep the watchdog quiet.
 - LOITER uses the throttle stick. Keep the stick in the centre in GUIDED.
 
 | Parameter | Default | Range | Function |
@@ -82,6 +100,14 @@ Rules:
 | `WDG_ACT_MODE` | 5 | mode number | Mode when the companion is lost. 5 is LOITER |
 | `WDG_LOWB_MODE` | 9 | mode number | Mode when the companion is lost and the battery is low. 9 is LAND |
 | `WDG_ARMED_ONLY` | 1 | 0 or 1 | 1: acts only when armed. 0: also acts when disarmed (bench test) |
+| `WDG_CHAN` | 2 | -1 to 15 | MAVLink channel of the companion heartbeat. -1 accepts any channel |
+
+ArduPilot numbers the MAVLink channels in the order of the serial ports that
+run MAVLink. With SERIAL0 (USB), SERIAL1 (TELEM1) and SERIAL2 (TELEM2) on
+MAVLink, TELEM2 is channel 2. Confirm this on the vehicle before the first
+GUIDED flight: with `WDG_ARMED_ONLY,0`, enter GUIDED on the bench with the
+companion running. The watchdog must stay quiet, and it must act when the
+companion stops.
 
 The companion must send a HEARTBEAT at 1 Hz or faster with system ID 1 and
 component ID 191 on TELEM2. A ground station heartbeat (system 255) does not
@@ -101,7 +127,10 @@ Five times each second the script:
 3. Uses the lower value of the capacity count and the voltage result.
 4. Compares the present power with the hover power. A high load that
    continues for 5 s increases the warning levels.
-5. Sends a message when a level is crossed for 2 s.
+5. Sends a message when a level is crossed for 2 s. The count leaks: a
+   short better sample takes time off, it does not start the count again.
+   A CRITICAL sample also counts for the warning level, so a reserve that
+   flaps between the two levels still gives a message.
 
 Why two curves:
 
@@ -123,8 +152,14 @@ on the Li-ion curve (measured in SITL).
 | `SBG: high load 137% of hover, reserve x1.37` | notice | Power above `SBG_WIND_PCT` of hover for 5 s. Levels are multiplied by the factor |
 | `SBG: load back to normal` | info | Load is normal again |
 | `SBG: reserve recovered 24%` | info | Reserve is 3 percent or more above the level |
-| `SBG: critical reserve, switching to RTL` | critical | Only with `SBG_ACTION` 1 or 2 |
-| `SBG: cell floor 5s, switching to LAND` | critical | Stage-2 escalation when the loaded cell floor holds for 5 s (`SBG_ACTION` 1 or 2) |
+| `SBG: critical reserve, switching to RTL` | critical | Only with `SBG_ACTION` 1 |
+| `SBG: critical reserve, switching to LAND` | critical | `SBG_ACTION` 2, or 1 when RTL is refused or `GPS1_TYPE` is 0 |
+| `SBG: cell floor 5s, switching to LAND` | critical | Stage-2 escalation when the loaded cell floor holds for 5 s (`SBG_ACTION` 1 or 2). The 5 s count leaks, so a short bounce above the floor does not restart it |
+| `SBG: battery monitor unhealthy` | critical | Armed, and the battery monitor is missing or unhealthy. Every 5 s |
+| `SBG: battery data invalid` | critical | Armed, and the voltage has not been a number or has been outside 5 to 30 V for 2 s. Every 5 s. The bad samples never enter the filters |
+| `SBG: SBG_CELLS 4, MOT_BAT_VOLT_MAX says 6` | critical | `SBG_CELLS` does not match `MOT_BAT_VOLT_MAX` / 4.2. Treated as CRITICAL |
+| `SBG: 4.67 V/cell implausible, check SBG_CELLS` | critical | Measured cell voltage outside 2.5 to 4.35 V. Treated as CRITICAL |
+| `SBG: battery config implausible, CRITICAL` | critical | The level message while one of the two above is active |
 | `SBG: batt resistance clamped to 5-150 mOhm` | warning | One-time notice when `SBG_RES_MOHM` is 0 and the autopilot resistance estimate is out of range |
 | `SBG: sag comp capped at 0.50 V/cell` | warning | One-time notice when estimated sag compensation is capped at 0.50 V per cell |
 
@@ -139,9 +174,13 @@ on the Li-ion curve (measured in SITL).
 | `SBG_WIND_PCT` | 130 | 0 to 300 | Power in percent of hover that is a high load. 0: load tracking off. The level factor is the load ratio, 2.0 maximum |
 | `SBG_SAG_MV` | 0 | 0 to 1000 | Sag alert level for each cell, in mV. 0 uses the default: 300 LiPo, 500 Li-ion |
 | `SBG_FLOOR_MV` | 0 | 0 to 4000 | Lowest permitted cell voltage under load, in mV. 0 uses the default: 3300 LiPo, 2900 Li-ion |
-| `SBG_ACTION` | 0 | 0, 1, 2 | Action at critical in flight. 0: message only. 1: RTL, or LAND if RTL is refused. 2: LAND. Re-arms 30 s after leaving RTL/LAND while critical; escalates to LAND if the loaded cell floor holds for 5 s |
+| `SBG_ACTION` | 0 | 0, 1, 2 | Action at critical in flight. 0: message only. 1: RTL, or LAND if RTL is refused or `GPS1_TYPE` is 0. 2: LAND. RTL, SMART_RTL and LAND are left alone. Re-arms 30 s after leaving them while critical; escalates to LAND if the loaded cell floor holds for 5 s |
 | `SBG_REPEAT_S` | 30 | 5 to 300 | Time between repeats of an active alert, in s |
-| `SBG_TELEM` | 1 | 0 or 1 | 1: sends `SBG_PCT`, `SBG_VREST` and `SBG_LOAD` as NAMED_VALUE_FLOAT each second |
+| `SBG_TELEM` | 1 | 0 or 1 | 1: sends `SBG_PCT`, `SBG_VREST` and `SBG_LOAD` as NAMED_VALUE_FLOAT each second. `SBG_ALIVE` is always sent |
+
+A current that is not a number, or outside 0 to 500 A, counts as 0 A (no sag
+compensation, the cautious side). An autopilot resistance estimate that is
+not a positive number gives no compensation.
 
 Values in the battery files:
 
@@ -166,7 +205,8 @@ The capacity count is correct only if the pack is full at power-on and
 | Test | Command | What it proves |
 | --- | --- | --- |
 | Static, 12 cases | `pytest tests/test_lua_static.py` | Each autopilot binding that a script calls is in the list that was checked against `docs.lua` of the ArduPilot tree |
-| Logic, 81 cases | `pytest tests/test_lua_logic.py` | Each branch, in a Lua 5.3 runtime with stand-in autopilot bindings |
+| Logic, 90 cases | `pytest tests/test_lua_logic.py` | Each branch, in a Lua 5.3 runtime with stand-in autopilot bindings |
+| Safety regressions, 26 cases | `pytest tests/test_lua_safety_regressions.py` | Flapping floor and levels, NaN and 0 V data, cell count checks, mode allow list, companion channel |
 | Live SITL | `python3 tools/verify_sitl.py lua_boot watchdog battery` | The scripts run in ArduCopter SITL with zero Lua errors and act in flight |
 
 The logic tests cover two layouts of the packed MAVLink message that

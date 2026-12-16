@@ -19,6 +19,12 @@
     5. Sends STATUSTEXT warnings, and can change mode at critical if
        SBG_ACTION is set.
 
+  Samples that cannot be a pack voltage (NaN, infinity, 0 V, outside 5 to
+  30 V) never reach the filters. A cell count that disagrees with
+  MOT_BAT_VOLT_MAX, or a loaded cell voltage outside 2.5 to 4.35 V, is
+  treated as critical. Once per second the script sends the counter
+  SBG_ALIVE (NAMED_VALUE_FLOAT) so that a ground tool can see that it runs.
+
   It does not replace the BATT_LOW_* and BATT_CRT_* failsafes.
 
   Deploy: copy to /APM/scripts/ on the autopilot SD card. Needs SCR_ENABLE,1.
@@ -40,6 +46,7 @@ local CHEM_LIION = 1
 
 local MODE_RTL = 6
 local MODE_LAND = 9
+local MODE_SMART_RTL = 21
 
 local LEVEL_OK = 0
 local LEVEL_WARN = 1
@@ -60,6 +67,17 @@ local LOAD_FACTOR_MAX = 2.0
 local RES_EST_MIN_OHM = 0.005 -- lower bound for autopilot resistance estimate (5 mOhm)
 local RES_EST_MAX_OHM = 0.150 -- upper bound for autopilot resistance estimate (150 mOhm)
 local SAG_CELL_MAX_V = 0.50   -- cap on sag compensation added to resting voltage per cell
+local EPS = DT / 2            -- tolerance for timers that move in DT steps
+
+-- plausibility limits for one battery sample
+local VOLTS_MIN = 5.0         -- pack voltage, V
+local VOLTS_MAX = 30.0
+local AMPS_MAX = 500.0        -- current, A
+local CELL_V_MIN = 2.5        -- loaded voltage per cell, V
+local CELL_V_MAX = 4.35
+local CELL_FULL_V = 4.2       -- full cell, to read the cell count from MOT_BAT_VOLT_MAX
+local BAD_DATA_HOLD_S = 2.0   -- invalid samples for this long give a warning
+local BLIND_REPEAT_MS = 5000  -- repeat of the "guard is blind" warnings while armed
 
 --[[
   Resting (no load) voltage per cell against state of charge in percent.
@@ -102,6 +120,15 @@ local function bind_add_param(name, idx, default_value)
    assert(param:add_param(PARAM_TABLE_KEY, idx, name, default_value),
           string.format("SBG: could not add parameter %s", name))
    return bind_param(PARAM_TABLE_PREFIX .. name)
+end
+
+-- Optional firmware parameter: nil when the firmware does not have it.
+local function soft_param(name)
+   local p = Parameter()
+   if p:init(name) then
+      return p
+   end
+   return nil
 end
 
 assert(param:add_table(PARAM_TABLE_KEY, PARAM_TABLE_PREFIX, 16), "SBG: could not add parameter table")
@@ -183,8 +210,8 @@ local SBG_FLOOR_MV = bind_add_param("FLOOR_MV", 9, 0)
 --[[
   // @Param: SBG_ACTION
   // @DisplayName: Action at critical
-  // @Description: Mode change when the reserve is critical in flight. Re-arms 30 s after leaving RTL/LAND, and escalates to LAND if the loaded cell floor holds for 5 s.
-  // @Values: 0:Warn only,1:RTL (LAND if RTL is refused),2:LAND
+  // @Description: Mode change when the reserve is critical in flight. Re-arms 30 s after leaving RTL/LAND, and escalates to LAND once the loaded cell floor has held for 5 s in total (short bounces above the floor take time off, they do not restart the count). With GPS1_TYPE 0 (no GPS) option 1 lands.
+  // @Values: 0:Warn only,1:RTL (LAND if RTL is refused or there is no GPS),2:LAND
 --]]
 local SBG_ACTION = bind_add_param("ACTION", 10, 0)
 
@@ -204,14 +231,18 @@ local SBG_REPEAT_S = bind_add_param("REPEAT_S", 11, 30)
 --]]
 local SBG_TELEM = bind_add_param("TELEM", 12, 1)
 
+-- firmware parameters that the guard reads when they exist
+local GPS1_TYPE = soft_param("GPS1_TYPE")
+local MOT_BAT_VOLT_MAX = soft_param("MOT_BAT_VOLT_MAX")
+
 -- state
 local rest_cell_f = nil    -- filtered resting voltage per cell
 local power_fast = nil
 local power_base = nil
 local flying_s = 0.0
 local level = LEVEL_OK
-local pending_level = LEVEL_OK
-local pending_s = 0.0
+local warn_s = 0.0         -- debounce: time at or above WARN (leaky, capped at DEBOUNCE_S)
+local crit_s = 0.0         -- debounce: time at CRITICAL (leaky, capped at DEBOUNCE_S)
 local last_level_msg_ms = 0
 local sag_s = 0.0
 local sag_active = false
@@ -221,13 +252,33 @@ local wind_active = false
 local last_wind_msg_ms = 0
 local action_done = false
 local rearm_s = 0.0
-local floor_s = 0.0
+local floor_s = 0.0           -- time under the loaded cell floor (leaky, capped at FLOOR_LAND_HOLD_S)
+local floor_active = false    -- stage 2: set when floor_s is full, cleared when it has drained
 local floor_land_done = false
 local floor_rearm_s = 0.0
 local res_clamp_warned = false
 local sag_cap_warned = false
 local last_telem_ms = 0
 local last_chem = nil
+local was_armed = false
+local bad_s = 0.0             -- time with invalid battery samples
+local last_blind_msg_ms = nil -- last "battery data invalid" or "monitor unhealthy" text
+local last_config_msg_ms = nil
+local alive = 0
+local last_alive_ms = nil
+
+-- true for a number inside [low, high]. NaN and infinity fail the compares.
+local function in_range(value, low, high)
+   return value ~= nil and value >= low and value <= high
+end
+
+-- one debounce timer step: up while active, down (not reset) while not
+local function debounce(timer, active, limit)
+   if active then
+      return math.min(timer + DT, limit)
+   end
+   return math.max(timer - DT, 0.0)
+end
 
 local function chemistry()
    local chem = math.floor(SBG_CHEM:get())
@@ -278,7 +329,8 @@ local function pack_resistance_ohm()
       return mohm / 1000.0
    end
    local estimate = battery:get_resistance(BATT_INSTANCE)
-   if estimate == nil or estimate <= 0 then
+   -- nil, zero, negative and NaN give no compensation
+   if estimate == nil or not (estimate > 0) then
       return 0
    end
    if estimate < RES_EST_MIN_OHM or estimate > RES_EST_MAX_OHM then
@@ -294,6 +346,26 @@ local function pack_resistance_ohm()
    return estimate
 end
 
+local function send_alive(now_ms)
+   if last_alive_ms ~= nil and now_ms - last_alive_ms < 1000 then
+      return
+   end
+   last_alive_ms = now_ms
+   alive = alive + 1
+   gcs:send_named_float("SBG_ALIVE", alive)
+end
+
+-- warnings for states in which the guard cannot judge the pack, while armed
+local function blind_warning(now_ms, armed, text)
+   if not armed then
+      return
+   end
+   if last_blind_msg_ms == nil or now_ms - last_blind_msg_ms >= BLIND_REPEAT_MS then
+      gcs:send_text(MAV_SEVERITY.CRITICAL, text)
+      last_blind_msg_ms = now_ms
+   end
+end
+
 local function send_telemetry(now_ms, reserve, rest_cell, load_pct)
    if SBG_TELEM:get() < 1 or now_ms - last_telem_ms < 1000 then
       return
@@ -304,9 +376,11 @@ local function send_telemetry(now_ms, reserve, rest_cell, load_pct)
    gcs:send_named_float("SBG_LOAD", load_pct)
 end
 
-local function report_level(now_ms, reserve, rest_cell, floor_hit, loaded_cell)
+local function report_level(now_ms, reserve, rest_cell, floor_hit, loaded_cell, config_bad)
    if level == LEVEL_CRIT then
-      if floor_hit then
+      if config_bad then
+         gcs:send_text(MAV_SEVERITY.CRITICAL, "SBG: battery config implausible, CRITICAL")
+      elseif floor_hit then
          gcs:send_text(MAV_SEVERITY.CRITICAL, string.format("SBG: cell %.2f V under load, CRITICAL", loaded_cell))
       else
          gcs:send_text(MAV_SEVERITY.CRITICAL, string.format("SBG: reserve CRITICAL %.0f%%, rest %.2f V/cell", reserve, rest_cell))
@@ -317,7 +391,12 @@ local function report_level(now_ms, reserve, rest_cell, floor_hit, loaded_cell)
    last_level_msg_ms = now_ms
 end
 
-local function escalate(floor_hit)
+-- no GPS configured (indoor profile): RTL has no position to return to
+local function no_gps()
+   return GPS1_TYPE ~= nil and GPS1_TYPE:get() == 0
+end
+
+local function escalate()
    local action = math.floor(SBG_ACTION:get())
    if action < 1 then
       return
@@ -328,7 +407,7 @@ local function escalate(floor_hit)
    local mode = vehicle:get_mode()
 
    -- Stage 2: sustained loaded cell floor commands LAND regardless of stage-1 latch
-   if floor_hit and floor_s >= FLOOR_LAND_HOLD_S then
+   if floor_active then
       if mode == MODE_LAND then
          floor_land_done = true
          floor_rearm_s = 0.0
@@ -352,8 +431,9 @@ local function escalate(floor_hit)
       return
    end
 
-   -- Stage 1: critical reserve commands RTL (or LAND), with grace-period re-arm
-   if mode == MODE_RTL or mode == MODE_LAND then
+   -- Stage 1: critical reserve commands RTL (or LAND), with grace-period re-arm.
+   -- A vehicle already returning or landing is left alone.
+   if mode == MODE_RTL or mode == MODE_LAND or mode == MODE_SMART_RTL then
       action_done = true
       rearm_s = 0.0
       return
@@ -366,7 +446,7 @@ local function escalate(floor_hit)
       action_done = false
       rearm_s = 0.0
    end
-   if action == 1 and vehicle:set_mode(MODE_RTL) then
+   if action == 1 and not no_gps() and vehicle:set_mode(MODE_RTL) then
       gcs:send_text(MAV_SEVERITY.CRITICAL, "SBG: critical reserve, switching to RTL")
       action_done = true
       rearm_s = 0.0
@@ -379,7 +459,18 @@ end
 
 local function update()
    local now_ms = millis():toint()
-   if SBG_ENABLE:get() < 1 or battery:num_instances() < 1 or not battery:healthy(BATT_INSTANCE) then
+   send_alive(now_ms)
+   if SBG_ENABLE:get() < 1 then
+      return
+   end
+   local armed = arming:is_armed()
+   if was_armed and not armed then
+      -- the next flight starts from fresh filters
+      rest_cell_f = nil
+   end
+   was_armed = armed
+   if battery:num_instances() < 1 or not battery:healthy(BATT_INSTANCE) then
+      blind_warning(now_ms, armed, "SBG: battery monitor unhealthy")
       return
    end
 
@@ -389,13 +480,26 @@ local function update()
       gcs:send_text(MAV_SEVERITY.INFO, string.format("SBG: battery guard ready, %s %dS", CHEM_NAME[chem], math.floor(SBG_CELLS:get())))
    end
    local cells = math.max(math.floor(SBG_CELLS:get()), 1)
-   local armed = arming:is_armed()
    local flying = armed and vehicle:get_likely_flying()
 
-   -- 1. sag compensation
+   -- 0. a sample that cannot be a pack voltage never reaches the filters
    local volts = battery:voltage(BATT_INSTANCE)
-   local amps = battery:current_amps(BATT_INSTANCE) or 0
-   if amps < 0 then
+   if not in_range(volts, VOLTS_MIN, VOLTS_MAX) then
+      bad_s = bad_s + DT
+      if bad_s >= BAD_DATA_HOLD_S - EPS then
+         blind_warning(now_ms, armed, "SBG: battery data invalid")
+      end
+      return
+   end
+   bad_s = 0.0
+   if rest_cell_f ~= nil and rest_cell_f ~= rest_cell_f then
+      rest_cell_f = nil
+   end
+
+   -- 1. sag compensation. A current that is not a number counts as 0 A
+   -- (no compensation, the cautious side).
+   local amps = battery:current_amps(BATT_INSTANCE)
+   if not in_range(amps, 0.0, AMPS_MAX) then
       amps = 0
    end
    local resistance = pack_resistance_ohm()
@@ -410,6 +514,24 @@ local function update()
    end
    local loaded_cell = volts / cells
    rest_cell_f = lowpass(rest_cell_f, loaded_cell + sag_comp, TAU_REST)
+
+   -- cell count plausibility: a wrong SBG_CELLS makes every estimate wrong
+   local config_text = nil
+   local mot_max = MOT_BAT_VOLT_MAX and MOT_BAT_VOLT_MAX:get() or 0
+   if mot_max > 0 and math.floor(mot_max / CELL_FULL_V + 0.5) ~= cells then
+      config_text = string.format("SBG: SBG_CELLS %d, MOT_BAT_VOLT_MAX says %d", cells, math.floor(mot_max / CELL_FULL_V + 0.5))
+   elseif not in_range(loaded_cell, CELL_V_MIN, CELL_V_MAX) then
+      config_text = string.format("SBG: %.2f V/cell implausible, check SBG_CELLS", loaded_cell)
+   end
+   local config_bad = config_text ~= nil
+   if config_bad then
+      if last_config_msg_ms == nil or now_ms - last_config_msg_ms >= SBG_REPEAT_S:get() * 1000 then
+         gcs:send_text(MAV_SEVERITY.CRITICAL, config_text)
+         last_config_msg_ms = now_ms
+      end
+   else
+      last_config_msg_ms = nil
+   end
 
    -- 2 and 3. reserve: the lower of the capacity count and the voltage bound
    local reserve = voltage_bound_pct(chem, rest_cell_f)
@@ -461,6 +583,7 @@ local function update()
          action_done = false
          rearm_s = 0.0
          floor_s = 0.0
+         floor_active = false
          floor_land_done = false
          floor_rearm_s = 0.0
          res_clamp_warned = false
@@ -481,17 +604,24 @@ local function update()
       floor_mv = DEFAULT_FLOOR_MV[chem]
    end
    local floor_hit = loaded_cell * 1000 < floor_mv
-   if flying and floor_hit then
-      floor_s = floor_s + DT
-   else
+   if not flying then
       floor_s = 0.0
+   else
+      -- leaky count: a short bounce above the floor takes time off, it does
+      -- not start the count again, so noisy sag cannot hold off stage 2
+      floor_s = debounce(floor_s, floor_hit, FLOOR_LAND_HOLD_S)
+   end
+   if flying and floor_s >= FLOOR_LAND_HOLD_S - EPS then
+      floor_active = true
+   elseif floor_s < EPS then
+      floor_active = false
       floor_land_done = false
       floor_rearm_s = 0.0
    end
 
-   -- 5. alert level with debounce and hysteresis
+   -- 5. alert level with hysteresis, then one debounce timer per level
    local wanted = LEVEL_OK
-   if reserve <= crit_at or floor_hit then
+   if reserve <= crit_at or floor_hit or config_bad then
       wanted = LEVEL_CRIT
    elseif reserve <= warn_at then
       wanted = LEVEL_WARN
@@ -499,29 +629,38 @@ local function update()
    if wanted < level then
       -- going down a level needs a clear margin
       local clear_at = (level == LEVEL_CRIT) and crit_at or warn_at
-      if floor_hit or reserve <= clear_at + HYST_PCT then
+      if floor_hit or config_bad or reserve <= clear_at + HYST_PCT then
          wanted = level
       end
    end
-   if wanted ~= pending_level then
-      pending_level = wanted
-      pending_s = 0.0
-   else
-      pending_s = pending_s + DT
+   -- A CRITICAL sample also counts for WARN, so a pack that flaps between
+   -- the two keeps the WARN timer running. The timers leak instead of
+   -- resetting: one better sample does not start the count again.
+   warn_s = debounce(warn_s, wanted >= LEVEL_WARN, DEBOUNCE_S)
+   crit_s = debounce(crit_s, wanted >= LEVEL_CRIT, DEBOUNCE_S)
+   local new_level = level
+   if crit_s >= DEBOUNCE_S - EPS then
+      new_level = LEVEL_CRIT
+   elseif level == LEVEL_CRIT and crit_s < EPS then
+      new_level = (warn_s < EPS) and LEVEL_OK or LEVEL_WARN
+   elseif level == LEVEL_OK and warn_s >= DEBOUNCE_S - EPS then
+      new_level = LEVEL_WARN
+   elseif level == LEVEL_WARN and warn_s < EPS then
+      new_level = LEVEL_OK
    end
-   if pending_level ~= level and pending_s >= DEBOUNCE_S then
-      local rising = pending_level > level
-      level = pending_level
+   if new_level ~= level then
+      local rising = new_level > level
+      level = new_level
       if rising then
-         report_level(now_ms, reserve, rest_cell_f, floor_hit, loaded_cell)
+         report_level(now_ms, reserve, rest_cell_f, floor_hit, loaded_cell, config_bad)
       elseif level == LEVEL_OK then
          gcs:send_text(MAV_SEVERITY.INFO, string.format("SBG: reserve recovered %.0f%%", reserve))
       end
    elseif level > LEVEL_OK and (now_ms - last_level_msg_ms) >= SBG_REPEAT_S:get() * 1000 then
-      report_level(now_ms, reserve, rest_cell_f, floor_hit, loaded_cell)
+      report_level(now_ms, reserve, rest_cell_f, floor_hit, loaded_cell, config_bad)
    end
    if level == LEVEL_CRIT then
-      escalate(floor_hit)
+      escalate()
    else
       action_done = false
       rearm_s = 0.0

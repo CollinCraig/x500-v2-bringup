@@ -49,7 +49,9 @@ def test_json_report_content():
     data = to_json_dict(run_info(), RESULTS)
     assert data["tool"] == "x500-preflight" and data["tool_version"] == __version__
     assert data["verdict"] == "FAIL"
-    assert data["valid_for_flight_signoff"] is True
+    # a FAIL or NOT DONE report is never a flight sign-off
+    assert data["valid_for_flight_signoff"] is False
+    assert data["signoff_blockers"] == ["verdict FAIL", "not done: rc_switches"]
     assert data["counts"] == {"PASS": 1, "WARN": 1, "FAIL": 1, "SKIP": 1}
     assert data["profile"]["battery"] == "zeee" and data["profile"]["opendroneid"] is True
     assert data["started_utc"] == "2026-12-07T18:30:05+00:00"
@@ -63,12 +65,16 @@ def test_verdicts():
     assert to_json_dict(run_info(), [RESULTS[0], RESULTS[2]])["verdict"] == "INCOMPLETE"
 
 
+PASSING = [RESULTS[0], RESULTS[3]]
+
+
 def test_simulator_and_overlay_runs_are_not_a_flight_signoff():
-    assert to_json_dict(run_info("sitl"), RESULTS)["valid_for_flight_signoff"] is False
-    assert to_json_dict(run_info("interactive", ["rig.param"]), RESULTS)["valid_for_flight_signoff"] is False
-    assert "Not valid as a flight sign-off" in to_markdown(run_info("sitl"), RESULTS)
-    assert "Not valid as a flight sign-off" in to_markdown(run_info("interactive", ["rig.param"]), RESULTS)
-    assert "Not valid as a flight sign-off" not in to_markdown(run_info(), RESULTS)
+    assert to_json_dict(run_info(), PASSING)["valid_for_flight_signoff"] is True
+    assert to_json_dict(run_info("sitl"), PASSING)["valid_for_flight_signoff"] is False
+    assert to_json_dict(run_info("interactive", ["rig.param"]), PASSING)["valid_for_flight_signoff"] is False
+    assert "Not valid as a flight sign-off" in to_markdown(run_info("sitl"), PASSING)
+    assert "Not valid as a flight sign-off" in to_markdown(run_info("interactive", ["rig.param"]), PASSING)
+    assert "Not valid as a flight sign-off" not in to_markdown(run_info(), PASSING)
 
 
 def test_markdown_report_content():

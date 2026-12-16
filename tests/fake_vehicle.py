@@ -8,8 +8,10 @@ deliver advances the clock, so a full bench run takes well under a second.
 The model covers what the CLI looks at: parameters, AUTOPILOT_VERSION,
 SYS_STATUS, RC_CHANNELS, flight mode switching from the mode channel, the
 arm switch with the Motor Emergency Stop interlock, EKF source switching,
-EKF_STATUS_REPORT, DISTANCE_SENSOR, OPTICAL_FLOW, FENCE_STATUS and pre-arm
-texts. It also records every message type that the tool sends.
+EKF_STATUS_REPORT, DISTANCE_SENSOR, OPTICAL_FLOW, FENCE_STATUS, pre-arm
+texts, MAV_CMD_REQUEST_MESSAGE for every streamed message, and the
+WDG_ALIVE / SBG_ALIVE counters of the two Lua safety scripts. It also records
+every message type that the tool sends.
 """
 
 from __future__ import annotations
@@ -90,6 +92,9 @@ class FakeVehicle:
         self.git_hash = "fb773567"
         self.refuse_modes: set[int] = set()
         self.estop_interlock = True  # False: a vehicle that arms with the stop on
+        self.scripts_alive = {"WDG_ALIVE": True, "SBG_ALIVE": True}  # False: that script has stopped
+        self.alive_counts = {"WDG_ALIVE": 0, "SBG_ALIVE": 0}
+        self.last_alive = -1e9
 
         # state
         self.mode = 0
@@ -220,6 +225,13 @@ class FakeVehicle:
         self._update_switches()
         if self.heartbeat_enabled and now - self.last_hb >= 1.0:
             self._heartbeat()
+        if now - self.last_alive >= 1.0:
+            self.last_alive = now
+            for name, running in self.scripts_alive.items():
+                if running:
+                    self.alive_counts[name] += 1
+                    count = float(self.alive_counts[name])
+                    self._send(self.vehicle_tx.named_value_float_encode(self._boot_ms(), name.encode("ascii"), count))
         for msg_id, interval in self.streams.items():
             if now >= self.next_due.get(msg_id, 0.0):
                 self.next_due[msg_id] = now + interval
@@ -258,6 +270,8 @@ class FakeVehicle:
                 custom = list(self.git_hash.encode("ascii"))[:8]
                 custom += [0] * (8 - len(custom))
                 self._send(tx.autopilot_version_encode(0, self.sw_version, 0, 0, 0, custom, [0] * 8, [0] * 8, 0, 0, 0))
+            elif message.command == MAV.MAV_CMD_REQUEST_MESSAGE:
+                self._stream(int(message.param1))  # ArduPilot answers with one copy
             elif message.command == MAV.MAV_CMD_RUN_PREARM_CHECKS:
                 for text in self.prearm_texts:
                     self.send_text(text, 2)
@@ -266,13 +280,18 @@ class FakeVehicle:
 class Operator(Ui):
     """A scripted person at the transmitter. Follows each prompt of the tool."""
 
-    def __init__(self, vehicle: FakeVehicle, answer: str = "PROPS OFF", mistakes: dict[str, int | None] | None = None) -> None:
+    def __init__(
+        self, vehicle: FakeVehicle, answer: str = "PROPS OFF", mistakes: dict[str, int | None] | None = None,
+        env: str = "outdoor",
+    ) -> None:
         self.vehicle = vehicle
         self.answer = answer
         self.mistakes = mistakes or {}
         self.lines: list[str] = []
         self.questions: list[str] = []
-        mapping = rc.read_rc_mapping(vehicle.params)
+        # outdoor is the default of read_rc_mapping; passing env only for indoor keeps
+        # this harness usable against older versions of preflight_cli
+        mapping = rc.read_rc_mapping(vehicle.params, env) if env != "outdoor" else rc.read_rc_mapping(vehicle.params)
         self.plan = rc.build_switch_plan(mapping) if mapping.ok else []
 
     def say(self, text: str = "") -> None:

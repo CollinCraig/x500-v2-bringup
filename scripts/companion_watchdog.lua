@@ -13,6 +13,13 @@
   It acts once per GUIDED entry. A pilot mode change always wins. The watchdog
   starts again each time the vehicle enters GUIDED.
 
+  Only LOITER, RTL, LAND and BRAKE are accepted as targets; any other mode
+  number falls back to LAND. Only heartbeats that arrive on the MAVLink
+  channel WDG_CHAN count. A battery voltage that is not a number, 0 V or
+  outside 5 to 30 V never enters the filter; 2 s of such samples count as a
+  low battery. Once per second the script sends the counter WDG_ALIVE
+  (NAMED_VALUE_FLOAT) so that a ground tool can see that it runs.
+
   Deploy: copy to /APM/scripts/ on the autopilot SD card. Needs SCR_ENABLE,1.
   ArduCopter 4.7.x. See scripts/README.md.
 --]]
@@ -26,12 +33,18 @@ local PARAM_TABLE_PREFIX = "WDG_"
 local UPDATE_MS = 100
 local RETRY_MS = 1000
 local LOW_VOLT_HOLD_MS = 3000 -- filtered voltage must stay low this long
+local BAD_DATA_HOLD_MS = 2000 -- invalid voltage samples for this long count as low battery
+local BAD_DATA_REPEAT_MS = 5000
+local VOLTS_MIN = 5.0         -- plausible pack voltage, V
+local VOLTS_MAX = 30.0
 local HEARTBEAT_MSGID = 0
 local RX_QUEUE_LEN = 20
 local MAX_MSGS_PER_UPDATE = 20
 
 local MODE_GUIDED = 4
 local MODE_LAND = 9
+-- modes the watchdog may switch to: LOITER, RTL, LAND, BRAKE
+local ALLOWED_TARGETS = {[5] = true, [6] = true, [9] = true, [17] = true}
 local MODE_NAMES = {[0]="STABILIZE", [2]="ALT_HOLD", [3]="AUTO", [4]="GUIDED", [5]="LOITER",
                     [6]="RTL", [9]="LAND", [16]="POSHOLD", [17]="BRAKE", [21]="SMART_RTL"}
 
@@ -85,14 +98,14 @@ local WDG_TIMEOUT_MS = bind_add_param("TIMEOUT_MS", 4, 1500)
 --[[
   // @Param: WDG_ACT_MODE
   // @DisplayName: Mode on companion loss
-  // @Description: Flight mode number to switch to when the companion is lost in GUIDED. 5 is LOITER.
+  // @Description: Flight mode number to switch to when the companion is lost in GUIDED. 5 is LOITER. Only 5 (LOITER), 6 (RTL), 9 (LAND) and 17 (BRAKE) are accepted; any other value lands.
 --]]
 local WDG_ACT_MODE = bind_add_param("ACT_MODE", 5, 5)
 
 --[[
   // @Param: WDG_LOWB_MODE
   // @DisplayName: Mode on companion loss with a low battery
-  // @Description: Flight mode number to switch to when the companion is lost in GUIDED and the battery is low. 9 is LAND.
+  // @Description: Flight mode number to switch to when the companion is lost in GUIDED and the battery is low. 9 is LAND. Only 5, 6, 9 and 17 are accepted; any other value lands.
 --]]
 local WDG_LOWB_MODE = bind_add_param("LOWB_MODE", 6, 9)
 
@@ -103,6 +116,14 @@ local WDG_LOWB_MODE = bind_add_param("LOWB_MODE", 6, 9)
   // @Values: 0:Armed and disarmed,1:Armed only
 --]]
 local WDG_ARMED_ONLY = bind_add_param("ARMED_ONLY", 7, 1)
+
+--[[
+  // @Param: WDG_CHAN
+  // @DisplayName: Companion MAVLink channel
+  // @Description: MAVLink channel on which the companion heartbeat must arrive. Channels are numbered in the order of the serial ports that run MAVLink: with SERIAL0, SERIAL1 and SERIAL2 on MAVLink, TELEM2 is channel 2. -1 accepts any channel.
+  // @Range: -1 15
+--]]
+local WDG_CHAN = bind_add_param("CHAN", 8, 2)
 
 local BATT_LOW_VOLT = bind_param("BATT_LOW_VOLT")
 local BATT_LOW_MAH = bind_param("BATT_LOW_MAH")
@@ -116,6 +137,16 @@ local retry_reported = false  -- one failure message per trip
 local lost_reported = false   -- true while the companion is known to be lost
 local volt_filt = nil         -- low-pass battery voltage
 local low_volt_since_ms = nil -- start of sustained low filtered voltage
+local bad_since_ms = nil      -- start of invalid voltage samples
+local last_bad_msg_ms = nil
+local target_warned = false   -- one message per trip for a refused target mode number
+local alive = 0
+local last_alive_ms = nil
+
+-- true for a number inside [low, high]. NaN and infinity fail the compares.
+local function in_range(value, low, high)
+   return value ~= nil and value >= low and value <= high
+end
 
 local function mode_name(mode)
    return MODE_NAMES[mode] or string.format("mode %d", mode)
@@ -139,6 +170,11 @@ local function decode_source(message)
    return sysid, compid, msgid
 end
 
+local function from_companion_port(chan)
+   local want = math.floor(WDG_CHAN:get())
+   return want < 0 or chan == want
+end
+
 local function is_companion(sysid, compid)
    if sysid ~= math.floor(WDG_SYSID:get()) then
       return false
@@ -150,12 +186,12 @@ end
 -- drain the receive queue and note the newest companion heartbeat
 local function read_heartbeats()
    for _ = 1, MAX_MSGS_PER_UPDATE do
-      local message, _, timestamp_ms = mavlink:receive_chan()
+      local message, chan, timestamp_ms = mavlink:receive_chan()
       if message == nil then
          return
       end
       local sysid, compid, msgid = decode_source(message)
-      if msgid == HEARTBEAT_MSGID and is_companion(sysid, compid) then
+      if msgid == HEARTBEAT_MSGID and is_companion(sysid, compid) and from_companion_port(chan) then
          last_hb_ms = timestamp_ms:toint()
       end
    end
@@ -163,9 +199,23 @@ end
 
 local function update_voltage_filter(now_ms)
    local volt = battery:voltage(0)
-   if volt == nil or volt <= 0 then
-      low_volt_since_ms = nil
+   if not in_range(volt, VOLTS_MIN, VOLTS_MAX) then
+      -- NaN, infinity, 0 V or out of range: not a pack voltage. It does not
+      -- enter the filter and it does not restart the low-voltage hold.
+      if bad_since_ms == nil then
+         bad_since_ms = now_ms
+      end
+      if arming:is_armed() and now_ms - bad_since_ms >= BAD_DATA_HOLD_MS
+         and (last_bad_msg_ms == nil or now_ms - last_bad_msg_ms >= BAD_DATA_REPEAT_MS) then
+         gcs:send_text(MAV_SEVERITY.CRITICAL, "WDG: battery data invalid")
+         last_bad_msg_ms = now_ms
+      end
       return
+   end
+   bad_since_ms = nil
+   last_bad_msg_ms = nil
+   if volt_filt ~= nil and volt_filt ~= volt_filt then
+      volt_filt = nil
    end
    if volt_filt == nil then
       volt_filt = volt
@@ -191,6 +241,10 @@ local function battery_is_low(now_ms)
    if battery:has_failsafed() then
       return true
    end
+   if bad_since_ms ~= nil and (now_ms - bad_since_ms) >= BAD_DATA_HOLD_MS then
+      -- no usable voltage: LAND is the cautious choice
+      return true
+   end
    if low_volt_since_ms ~= nil and (now_ms - low_volt_since_ms) >= LOW_VOLT_HOLD_MS then
       return true
    end
@@ -205,10 +259,28 @@ local function battery_is_low(now_ms)
    return false
 end
 
+-- a target mode from a parameter, LAND when the value is not on the list
+local function target_mode(mode_param, name)
+   local mode = math.floor(mode_param:get())
+   if ALLOWED_TARGETS[mode] then
+      return mode
+   end
+   if not target_warned then
+      gcs:send_text(MAV_SEVERITY.WARNING, string.format("WDG: %s %d not allowed, LAND", name, mode))
+      target_warned = true
+   end
+   return MODE_LAND
+end
+
 -- one attempt to leave GUIDED. Returns true when the vehicle changed mode.
 local function act(now_ms, silence_ms)
    local low = battery_is_low(now_ms)
-   local target = math.floor(low and WDG_LOWB_MODE:get() or WDG_ACT_MODE:get())
+   local target
+   if low then
+      target = target_mode(WDG_LOWB_MODE, "WDG_LOWB_MODE")
+   else
+      target = target_mode(WDG_ACT_MODE, "WDG_ACT_MODE")
+   end
    local reason
    if silence_ms == nil then
       reason = "WDG: no companion heartbeat"
@@ -236,8 +308,18 @@ local function act(now_ms, silence_ms)
    return false
 end
 
+local function send_alive(now_ms)
+   if last_alive_ms ~= nil and now_ms - last_alive_ms < 1000 then
+      return
+   end
+   last_alive_ms = now_ms
+   alive = alive + 1
+   gcs:send_named_float("WDG_ALIVE", alive)
+end
+
 local function update()
    local now_ms = millis():toint()
+   send_alive(now_ms)
    read_heartbeats()
    update_voltage_filter(now_ms)
 
@@ -268,6 +350,7 @@ local function update()
       tripped = false
       next_retry_ms = 0
       retry_reported = false
+      target_warned = false
       gcs:send_text(MAV_SEVERITY.INFO, string.format("WDG: watching companion, timeout %d ms", math.floor(timeout_ms)))
    end
 

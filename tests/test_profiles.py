@@ -19,7 +19,7 @@ def test_every_combination_loads_in_vehicle_order(battery, env, odid):
     if odid:
         expected_files.append("opendroneid_template.param")
     assert profile.file_names == expected_files
-    assert len(profile.expected) == (171 if odid else 165)
+    assert len(profile.expected) == (172 if odid else 166)
 
 
 def test_there_are_eight_combinations():

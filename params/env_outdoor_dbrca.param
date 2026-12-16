@@ -52,6 +52,10 @@ RTL_LOIT_TIME,5000
 RTL_SPEED_MS,0
 RTL_CLIMB_MIN_M,0
 
+# ---- Flight mode switch position 5 ----
+# RTL. The indoor file sets LAND here, so this line puts RTL back.
+FLTMODE5,6
+
 # ---- Failsafe actions ----
 # Radio loss: RTL. Ground station loss: RTL.
 FS_THR_ENABLE,1

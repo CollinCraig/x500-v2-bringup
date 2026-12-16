@@ -31,11 +31,15 @@ switch on CH5.
 | 2 | 1231 to 1360 | 1295 | ALT_HOLD | `FLTMODE2,2` | Up | Middle |
 | 3 | 1361 to 1490 | 1425 | LOITER | `FLTMODE3,5` | Up | Down |
 | 4 | 1491 to 1620 | 1555 | GUIDED | `FLTMODE4,4` | Middle or down | Up |
-| 5 | 1621 to 1749 | 1685 | RTL | `FLTMODE5,6` | Middle or down | Middle |
+| 5 | 1621 to 1749 | 1685 | RTL outdoor, LAND indoor | `FLTMODE5,6` outdoor, `FLTMODE5,9` indoor | Middle or down | Middle |
 | 6 | 1750 and above | 1815 | LAND | `FLTMODE6,9` | Middle or down | Down |
 
 SB up is the manual bank: STABILIZE, ALT_HOLD, LOITER.
 SB middle or down is the automatic bank: GUIDED, RTL, LAND.
+
+Indoors (`env_indoor_cage.param`) position 5 is LAND as well. RTL needs a GPS
+position, and it would climb to `RTL_ALT_M` under the net. The switch test of
+`x500-preflight --env indoor` expects LAND on position 5.
 
 ## 3. EdgeTX model
 

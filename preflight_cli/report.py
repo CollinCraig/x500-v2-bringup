@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Sequence
 
 from . import __version__
-from .checks import CheckResult, overall_verdict
+from .checks import SKIP, CheckResult, overall_verdict
 
 STATUS_MARK = {"PASS": "PASS", "WARN": "WARN", "FAIL": "FAIL", "SKIP": "NOT DONE"}
 
@@ -26,6 +26,32 @@ class RunInfo:
     finished_utc: datetime
     extra_overlays: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    profile_sha256: dict[str, str] = field(default_factory=dict)  # file name -> SHA-256 (profile and overlays)
+    profile_overrides: list[str] = field(default_factory=list)  # --params-dir / --profile-base away from params/
+    required_checks: list[str] = field(default_factory=list)  # check ids a flight sign-off needs
+
+
+def signoff_blockers(info: RunInfo, results: Sequence[CheckResult]) -> list[str]:
+    """Every reason why this report is not a flight sign-off. Empty means
+    it is one."""
+    reasons: list[str] = []
+    if info.mode == "sitl":
+        reasons.append("simulator run (--sitl)")
+    if info.extra_overlays:
+        reasons.append("extra overlays: " + ", ".join(info.extra_overlays))
+    if info.profile_overrides:
+        reasons.append("custom profile: " + ", ".join(info.profile_overrides))
+    verdict = overall_verdict(results)
+    if verdict == "FAIL":
+        reasons.append("verdict FAIL")
+    skipped = [r.id for r in results if r.status == SKIP]
+    if skipped:
+        reasons.append("not done: " + ", ".join(skipped))
+    present = {r.id for r in results}
+    missing = [check_id for check_id in info.required_checks if check_id not in present]
+    if missing:
+        reasons.append("missing checks: " + ", ".join(missing))
+    return reasons
 
 
 def utc_stamp(moment: datetime) -> str:
@@ -37,11 +63,13 @@ def report_basename(info: RunInfo) -> str:
 
 
 def to_json_dict(info: RunInfo, results: Sequence[CheckResult]) -> dict:
+    blockers = signoff_blockers(info, results)
     return {
         "tool": "x500-preflight",
         "tool_version": __version__,
         "verdict": overall_verdict(results),
-        "valid_for_flight_signoff": info.mode != "sitl" and not info.extra_overlays,
+        "valid_for_flight_signoff": not blockers,
+        "signoff_blockers": blockers,
         "started_utc": info.started_utc.astimezone(timezone.utc).isoformat(),
         "finished_utc": info.finished_utc.astimezone(timezone.utc).isoformat(),
         "connect": info.connect,
@@ -52,6 +80,8 @@ def to_json_dict(info: RunInfo, results: Sequence[CheckResult]) -> dict:
             "opendroneid": info.opendroneid,
             "files": info.profile_files,
             "extra_overlays": info.extra_overlays,
+            "sha256": info.profile_sha256,
+            "overrides": info.profile_overrides,
         },
         "notes": info.notes,
         "counts": {
@@ -68,8 +98,9 @@ def to_markdown(info: RunInfo, results: Sequence[CheckResult]) -> str:
     lines.append("")
     lines.append(f"**Verdict: {verdict}**")
     lines.append("")
-    if info.mode == "sitl" or info.extra_overlays:
-        lines.append("> Simulator or test overlay run. Not valid as a flight sign-off.")
+    blockers = signoff_blockers(info, results)
+    if blockers:
+        lines.append("> Not valid as a flight sign-off: " + "; ".join(blockers) + ".")
         lines.append("")
     lines.append("| Item | Value |")
     lines.append("| --- | --- |")
@@ -83,6 +114,10 @@ def to_markdown(info: RunInfo, results: Sequence[CheckResult]) -> str:
     lines.append(f"| Profile files | {', '.join('`' + name + '`' for name in info.profile_files)} |")
     if info.extra_overlays:
         lines.append(f"| Extra overlays | {', '.join('`' + name + '`' for name in info.extra_overlays)} |")
+    if info.profile_overrides:
+        lines.append(f"| Profile overrides | {', '.join('`' + item + '`' for item in info.profile_overrides)} |")
+    for name, digest in info.profile_sha256.items():
+        lines.append(f"| SHA-256 `{name}` | `{digest}` |")
     lines.append(f"| Tool | x500-preflight {__version__} |")
     lines.append("")
     lines.append("## Checklist")

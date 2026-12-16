@@ -24,6 +24,10 @@ from preflight_cli.link import MAV, LinkError, is_loopback, normalise_connect_st
 from preflight_cli.profiles import load_profile
 
 
+# Two parameters that only ArduPilot SITL has.
+SIM_PARAMS = {"SIM_SPEEDUP": 1.0, "SIM_BATT_VOLTAGE": 16.7}
+
+
 def vehicle_params(battery: str = "zeee", env: str = "outdoor", odid: bool = True) -> dict[str, float]:
     params = {name: entry.value for name, entry in load_profile(battery, env, odid).expected.items()}
     params.update(CALIBRATED)
@@ -49,7 +53,7 @@ class Bench:
 
     def run(self, *extra: str, connect: str = "/dev/ttyACM0", battery: str = "zeee", env: str = "outdoor", ui=None) -> tuple[int, dict | None]:
         argv = ["--connect", connect, "--battery", battery, "--env", env, "--out-dir", str(self.out_dir), *extra]
-        self.ui = ui or Operator(self.vehicle)
+        self.ui = ui or Operator(self.vehicle, env=env)
         code = cli.run(cli.build_parser().parse_args(argv), ui=self.ui)
         reports = sorted(self.out_dir.glob("bench-signoff-*.json")) if self.out_dir.is_dir() else []
         data = json.loads(reports[-1].read_text(encoding="utf-8")) if reports else None
@@ -75,16 +79,19 @@ def test_interactive_full_pass_writes_both_reports(bench):
     assert data["valid_for_flight_signoff"] is True
     checks = by_id(data)
     assert [c["id"] for c in data["checks"]] == [
-        "firmware", "params", "calibration", "mtf_range", "mtf_flow", "rc_link", "rc_switches", "rc_loss",
-        "ekf", "prearm", "fence", "failsafes", "battery",
+        "profile", "firmware", "params", "calibration", "mtf_range", "mtf_flow", "rc_link", "rc_switches", "rc_loss",
+        "ekf", "prearm", "fence", "failsafes", "scripts", "battery", "params_final", "link",
     ]
+    assert [c["id"] for c in data["checks"]] == cli.REQUIRED_CHECKS
+    assert data["signoff_blockers"] == []
+    assert checks["profile"]["status"] == "PASS"
     assert checks["firmware"]["summary"] == "ArduCopter 4.7.2-official (fb773567)"
-    assert checks["params"]["summary"] == "171 of 171 profile parameters match"
+    assert checks["params"]["summary"] == "172 of 172 profile parameters match"
     assert checks["rc_link"]["summary"] == "16 channels, RSSI 200"
     assert checks["rc_switches"]["summary"] == "13 of 13 switch positions verified"
     assert checks["rc_loss"]["status"] == "PASS"
     assert checks["prearm"]["status"] == "WARN"  # only the safety switch
-    assert data["counts"] == {"PASS": 12, "WARN": 1, "FAIL": 0, "SKIP": 0}
+    assert data["counts"] == {"PASS": 16, "WARN": 1, "FAIL": 0, "SKIP": 0}
     md_files = sorted(bench.out_dir.glob("bench-signoff-*-zeee-outdoor.md"))
     json_files = sorted(bench.out_dir.glob("bench-signoff-*-zeee-outdoor.json"))
     assert len(md_files) == 1 and len(json_files) == 1
@@ -184,9 +191,18 @@ def test_receiver_that_holds_values_fails_the_rc_loss_test(bench):
     assert "No Pulses" in rc_loss["details"][0]
 
 
-def test_skip_rc_loss_leaves_the_step_out(bench):
+def test_skip_rc_loss_is_recorded_and_blocks_the_signoff(bench):
+    """P1-6: the skip is a NOT DONE row, a note, and an INCOMPLETE report."""
     code, data = bench.run("--opendroneid", "--interactive", "--skip-rc-loss")
-    assert code == 0 and "rc_loss" not in by_id(data)
+    assert code == 2 and data["verdict"] == "INCOMPLETE"
+    rc_loss = by_id(data)["rc_loss"]
+    assert rc_loss["status"] == "SKIP" and rc_loss["summary"] == "not run: --skip-rc-loss"
+    assert data["valid_for_flight_signoff"] is False
+    assert "not done: rc_loss" in data["signoff_blockers"]
+    assert any("--skip-rc-loss" in note for note in data["notes"])
+    md = sorted(bench.out_dir.glob("bench-signoff-*.md"))[-1].read_text(encoding="utf-8")
+    assert "| RC loss detection (transmitter off) | NOT DONE | not run: --skip-rc-loss |" in md
+    assert "Not valid as a flight sign-off" in md
 
 
 # -- non-interactive mode -----------------------------------------------------
@@ -240,7 +256,7 @@ def test_firmware_without_opendroneid_is_named(monkeypatch, tmp_path):
     bench = Bench(monkeypatch, tmp_path, vehicle_params(odid=False))
     code, data = bench.run("--opendroneid", "--non-interactive")
     params = by_id(data)["params"]
-    assert code == 1 and params["summary"] == "0 different, 6 missing, of 171 profile parameters"
+    assert code == 1 and params["summary"] == "0 different, 6 missing, of 172 profile parameters"
     assert "DID_* missing: this firmware has no OpenDroneID support (docs/04)" in params["details"]
 
 
@@ -336,7 +352,8 @@ def test_sitl_mode_is_refused_on_a_real_port(bench):
 
 def test_sitl_mode_plays_the_transmitter_with_overrides(bench):
     bench.vehicle.tx_on = False  # a simulator has no receiver
-    code, data = bench.run("--opendroneid", "--sitl", connect="tcp:127.0.0.1:5760")
+    bench.vehicle.params.update(SIM_PARAMS)
+    code, data = bench.run("--opendroneid", "--sitl", "--props-off", connect="tcp:127.0.0.1:5760")
     checks = by_id(data)
     assert code == 0 and data["valid_for_flight_signoff"] is False
     assert checks["rc_link"]["data"]["source"] == "mavlink_override"

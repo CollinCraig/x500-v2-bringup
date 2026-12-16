@@ -45,6 +45,12 @@ COPTER_MODE_NAMES = {
 }
 
 EXPECTED_FLTMODES = (0, 2, 5, 4, 6, 9)
+# Indoors there is no GPS: position 5 is LAND, so no switch position selects RTL.
+EXPECTED_FLTMODES_INDOOR = (0, 2, 5, 4, 9, 9)
+
+
+def expected_fltmodes(env: str = "outdoor") -> tuple[int, ...]:
+    return EXPECTED_FLTMODES_INDOOR if env == "indoor" else EXPECTED_FLTMODES
 
 
 def pwm_valid(pwm: int | None) -> bool:
@@ -151,9 +157,10 @@ class RcMapping:
         return not self.problems
 
 
-def read_rc_mapping(params: Mapping[str, float]) -> RcMapping:
+def read_rc_mapping(params: Mapping[str, float], env: str = "outdoor") -> RcMapping:
     """Read the switch mapping from vehicle parameters and list every
-    deviation from the pack's layout (arm, 6 modes, emergency stop, EKF source)."""
+    deviation from the pack's layout (arm, 6 modes, emergency stop, EKF source).
+    env selects the expected flight modes (indoor: no RTL position)."""
     mode_channel = params.get("FLTMODE_CH")
     mapping = RcMapping(
         mode_channel=int(mode_channel) if mode_channel is not None else None,
@@ -176,9 +183,10 @@ def read_rc_mapping(params: Mapping[str, float]) -> RcMapping:
         mapping.problems.append(
             f"EKF source (RCx_OPTION 90) is on channels {mapping.ekf_channels}, expected exactly one"
         )
-    if tuple(mapping.fltmodes) != EXPECTED_FLTMODES:
+    expected = expected_fltmodes(env)
+    if tuple(mapping.fltmodes) != expected:
         mapping.problems.append(
-            f"FLTMODE1..6 are {mapping.fltmodes}, expected {list(EXPECTED_FLTMODES)}"
+            f"FLTMODE1..6 are {mapping.fltmodes}, expected {list(expected)} ({env})"
         )
     if mapping.mode_channel is not None:
         option = params.get(f"RC{mapping.mode_channel}_OPTION")

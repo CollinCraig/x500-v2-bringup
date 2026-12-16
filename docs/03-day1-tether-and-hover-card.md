@@ -155,13 +155,18 @@ The indoor file uses no GPS. Position comes from the MTF-01P.
 | LOITER speed | 1 m/s |
 | Radio failsafe | LAND |
 | Low and critical battery | LAND |
+| Mode switch position 5 | LAND (`FLTMODE5,9`), not RTL |
+| RTL altitude, if an RTL is ever commanded | 0.3 m (`RTL_ALT_M,0.3`), under the height limit |
 
 1. Use a floor with texture and good light.
 2. Make sure that the rangefinder shows 0.08 m or more on the ground
    (docs/02 section 8).
 3. Arm in STABILIZE or ALT_HOLD for the first indoor flights.
 4. LOITER arms only after the message `EKF3 IMU0 started relative aiding`.
-5. RTL does not work without GPS. Use LAND.
+5. RTL does not work without GPS. Use LAND. The indoor file puts LAND on
+   mode switch position 5, and `x500-preflight --env indoor` fails if any
+   mode switch position selects RTL or SMART_RTL, or if `RTL_ALT_M` is above
+   the height limit.
 
 SITL result for this profile: climb stopped at 2.40 m (limit 2.50 m), drift
 0.18 m in 15 s without stick input (`verification/sitl_indoor.txt`).

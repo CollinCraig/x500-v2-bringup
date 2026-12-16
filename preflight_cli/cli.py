@@ -4,9 +4,14 @@ Examples:
     x500-preflight --connect /dev/ttyACM0 --battery zeee --env outdoor --interactive
     x500-preflight --connect COM7:57600 --battery auline --env outdoor --opendroneid --interactive
     x500-preflight --connect udpin:0.0.0.0:14550 --battery zeee --env indoor --non-interactive
-    x500-preflight --connect tcp:127.0.0.1:5760 --battery zeee --env outdoor --sitl
+    x500-preflight --connect tcp:127.0.0.1:5760 --battery zeee --env outdoor --sitl --props-off
 
-Exit codes: 0 PASS, 1 FAIL, 2 INCOMPLETE (a required step was not done), 3 usage or link error.
+Exit codes: 0 PASS, 1 FAIL, 2 INCOMPLETE (a required step was not done), 3 usage or link error
+(also: --sitl refused because the vehicle is not a simulator or the propellers were not confirmed off).
+
+A report is a flight sign-off only if `valid_for_flight_signoff` is true: verdict
+PASS, every required check present and done, the canonical profile files of
+params/, no extra overlay and no simulator.
 """
 
 from __future__ import annotations
@@ -19,8 +24,9 @@ from typing import Callable, Sequence
 
 from . import __version__, checks, rc
 from .checks import FAIL, PASS, SKIP, WARN, CheckResult
-from .link import MAV, LinkError, LinkTimeout, MavLink, is_loopback
-from .params import default_metadata_path, diff_profile, script_params_from_dir
+from .integrity import check_profile_integrity, profile_overrides
+from .link import FRESH_TIMEOUT_S, MAV, MAX_HEARTBEAT_AGE_S, LinkError, LinkTimeout, MavLink, is_loopback
+from .params import ParamDiff, default_metadata_path, diff_profile, script_params_from_dir
 from .profiles import BATTERY_FILES, ENV_FILES, Profile, load_profile
 from .report import RunInfo, write_reports
 
@@ -36,6 +42,15 @@ STREAM_MESSAGES = {
 
 PROPS_OFF_PHRASE = "PROPS OFF"
 
+RC_LOSS_TITLE = "RC loss detection (transmitter off)"
+
+# Every check that a flight sign-off needs. A report without one of them, or
+# with one of them NOT DONE, is not a flight sign-off.
+REQUIRED_CHECKS = [
+    "profile", "firmware", "params", "calibration", "mtf_range", "mtf_flow", "rc_link", "rc_switches", "rc_loss",
+    "ekf", "prearm", "fence", "failsafes", "scripts", "battery", "params_final", "link",
+]
+
 
 class Ui:
     """Console input and output. Tests replace it with a scripted one."""
@@ -44,7 +59,10 @@ class Ui:
         print(text, flush=True)
 
     def ask(self, prompt: str) -> str:
-        return input(prompt)
+        try:
+            return input(prompt)
+        except EOFError:  # no terminal: nobody confirmed anything
+            return ""
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -66,13 +84,24 @@ def build_parser() -> argparse.ArgumentParser:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--interactive", action="store_true", help="guide the operator through every switch")
     mode.add_argument("--non-interactive", action="store_true", help="no prompts. Switch transitions are reported as NOT DONE")
-    mode.add_argument("--sitl", action="store_true", help="simulator only: the tool plays the transmitter with RC overrides")
+    mode.add_argument(
+        "--sitl", action="store_true",
+        help="simulator only: the tool plays the transmitter with RC overrides. Needs a loopback endpoint, "
+             "SIM_* parameters on the vehicle, and --props-off or a typed PROPS OFF",
+    )
+    parser.add_argument(
+        "--props-off", action="store_true",
+        help="with --sitl: confirms that no propeller is fitted, in place of the typed PROPS OFF prompt",
+    )
     parser.add_argument("--out-dir", default="./signoffs", help="directory for the Markdown and JSON reports")
     parser.add_argument("--step-timeout", type=float, default=45.0, help="seconds to wait for each switch move")
     parser.add_argument("--settle", type=float, default=60.0, help="seconds to wait for the EKF to be ready")
     parser.add_argument("--sensor-window", type=float, default=10.0, help="seconds to listen for MTF-01P messages")
     parser.add_argument("--allow-no-gps", action="store_true", help="outdoor profile on an indoor bench: GPS position is reported as NOT DONE instead of FAIL")
-    parser.add_argument("--skip-rc-loss", action="store_true", help="do not run the transmitter-off test")
+    parser.add_argument(
+        "--skip-rc-loss", action="store_true",
+        help="do not run the transmitter-off test. The report is then INCOMPLETE and not a flight sign-off",
+    )
     parser.add_argument("--connect-timeout", type=float, default=30.0)
     parser.add_argument("--version", action="version", version=f"x500-preflight {__version__}")
     return parser
@@ -86,6 +115,45 @@ def build_parser() -> argparse.ArgumentParser:
 def request_streams(link: MavLink) -> None:
     for _name, (msg_id, hz) in STREAM_MESSAGES.items():
         link.request_interval(msg_id, hz)
+
+
+def _age_text(age: float) -> str:
+    return "never" if age == float("inf") else f"{age:.1f} s ago"
+
+
+def stale_result(check_id: str, title: str, link: MavLink, mtype: str) -> CheckResult:
+    """The link went silent: a check that needs a fresh mtype FAILS. A copy
+    cached earlier in the run is never used."""
+    age = link.heartbeat_age()
+    return CheckResult(
+        check_id, title, FAIL, f"no fresh {mtype}: link silent",
+        [
+            f"no {mtype} arrived within {FRESH_TIMEOUT_S:g} s of asking for it",
+            f"last autopilot heartbeat {_age_text(age)} (limit {MAX_HEARTBEAT_AGE_S:g} s)",
+            "a copy cached earlier in the run is never used",
+        ],
+        {"heartbeat_age_s": None if age == float("inf") else round(age, 2)},
+    )
+
+
+def sitl_refusal(vehicle_params: dict, ui: Ui, args) -> str | None:
+    """--sitl drives the arm and mode switches. Before the first RC override
+    the vehicle must prove that it is a simulator, and the operator must
+    confirm that no propeller is fitted. Returns the reason for a refusal."""
+    if not any(name.startswith("SIM_") for name in vehicle_params):
+        return (
+            "--sitl refused: the vehicle has no SIM_* parameters, so it is not a simulator. "
+            "No RC override was sent. A real autopilot behind MAVProxy or mavlink-router looks "
+            "the same on a loopback port."
+        )
+    if args.props_off:
+        return None
+    answer = ui.ask(
+        f"--sitl sends RC overrides, including the arm switch. Propellers must be OFF. Type {PROPS_OFF_PHRASE} to continue: "
+    )
+    if answer.strip().upper() != PROPS_OFF_PHRASE:
+        return "--sitl refused: the propellers were not confirmed off (--props-off or PROPS OFF). No RC override was sent."
+    return None
 
 
 def step_firmware(link: MavLink) -> CheckResult:
@@ -144,7 +212,7 @@ def step_mtf(link: MavLink, expected: dict, window: float) -> list[CheckResult]:
 
 
 def rc_snapshot(link: MavLink) -> tuple[int | None, int | None, dict[int, int]]:
-    msg = link.last.get("RC_CHANNELS")
+    msg = link.fresh("RC_CHANNELS")
     if msg is None:
         return None, None, {}
     channels = {ch: getattr(msg, f"chan{ch}_raw") for ch in range(1, 17)}
@@ -152,7 +220,7 @@ def rc_snapshot(link: MavLink) -> tuple[int | None, int | None, dict[int, int]]:
 
 
 def channel_pwm(link: MavLink, channel: int) -> int | None:
-    msg = link.last.get("RC_CHANNELS")
+    msg = link.fresh("RC_CHANNELS")
     if msg is None:
         return None
     return getattr(msg, f"chan{channel}_raw")
@@ -233,11 +301,14 @@ def step_rc_loss(link: MavLink, mode: str, ui: Ui, timeout: float) -> CheckResul
     """Transmitter off: the autopilot must see the RC link go away, and come
     back. A CRSF receiver stops sending channel frames when the link is lost.
     A receiver that holds the last values hides the loss from the autopilot."""
-    title = "RC loss detection (transmitter off)"
+    title = RC_LOSS_TITLE
 
-    def rc_healthy() -> bool:
-        status = link.last.get("SYS_STATUS")
-        return bool(status and status.onboard_control_sensors_health & checks.SYS_STATUS_RC)
+    def rc_health() -> bool | None:
+        """RC health bit of a fresh SYS_STATUS, None while the link is silent."""
+        status = link.fresh("SYS_STATUS")
+        if status is None:
+            return None
+        return bool(status.onboard_control_sensors_health & checks.SYS_STATUS_RC)
 
     saved = link.rc_override_values
     if mode == "interactive":
@@ -245,7 +316,7 @@ def step_rc_loss(link: MavLink, mode: str, ui: Ui, timeout: float) -> CheckResul
     else:
         link.rc_override_values = None
     try:
-        link.wait(lambda: not rc_healthy(), timeout if mode == "interactive" else 15.0, "RC loss")
+        link.wait(lambda: rc_health() is False, timeout if mode == "interactive" else 15.0, "RC loss")
         lost = True
     except LinkTimeout:
         lost = False
@@ -255,7 +326,7 @@ def step_rc_loss(link: MavLink, mode: str, ui: Ui, timeout: float) -> CheckResul
     else:
         link.rc_override_values = saved
     try:
-        link.wait(rc_healthy, timeout if mode == "interactive" else 15.0, "RC back")
+        link.wait(lambda: rc_health() is True, timeout if mode == "interactive" else 15.0, "RC back")
         back = True
     except LinkTimeout:
         back = False
@@ -271,8 +342,12 @@ def step_rc_loss(link: MavLink, mode: str, ui: Ui, timeout: float) -> CheckResul
 
 def step_rc(link: MavLink, vehicle_params: dict, mode: str, ui: Ui, args) -> list[CheckResult]:
     results: list[CheckResult] = []
-    mapping = rc.read_rc_mapping(vehicle_params)
+    mapping = rc.read_rc_mapping(vehicle_params, args.env)
     title = "RC switches: arm, 6 flight modes, Motor Emergency Stop, EKF source"
+
+    def rc_loss_not_run(reason: str) -> CheckResult:
+        return CheckResult("rc_loss", RC_LOSS_TITLE, SKIP, f"not run: {reason}")
+
     if mode == "sitl":
         link.rc_override_values = rc.sitl_baseline_channels(mapping) if mapping.ok else {1: 1500, 2: 1500, 3: 1000, 4: 1500}
     override = mode == "sitl"
@@ -289,6 +364,7 @@ def step_rc(link: MavLink, vehicle_params: dict, mode: str, ui: Ui, args) -> lis
     results.append(checks.check_rc_link(chancount, rssi, channels, override))
     if not mapping.ok:
         results.append(CheckResult("rc_switches", title, FAIL, "switch mapping is wrong", mapping.problems))
+        results.append(rc_loss_not_run("switch mapping is wrong"))
         return results
     data = {
         "mode_channel": mapping.mode_channel,
@@ -299,6 +375,7 @@ def step_rc(link: MavLink, vehicle_params: dict, mode: str, ui: Ui, args) -> lis
     }
     if not checks.rc_input_present(chancount, channels):
         results.append(CheckResult("rc_switches", title, FAIL, "no RC input, switches not tested", data=data))
+        results.append(rc_loss_not_run("no RC input"))
         return results
     if mode == "non-interactive":
         detail = []
@@ -307,6 +384,7 @@ def step_rc(link: MavLink, vehicle_params: dict, mode: str, ui: Ui, args) -> lis
         detail.append(f"CH{mapping.mode_channel} (flight mode): {channels.get(mapping.mode_channel)} us, position {rc.mode_position(channels.get(mapping.mode_channel))}")
         detail.append("switch transitions were not tested: run again with --interactive")
         results.append(CheckResult("rc_switches", title, SKIP, "mapping correct, transitions not tested", detail, data))
+        results.append(rc_loss_not_run("non-interactive mode, run again with --interactive"))
         return results
     if mode == "interactive":
         ui.say("")
@@ -314,6 +392,7 @@ def step_rc(link: MavLink, vehicle_params: dict, mode: str, ui: Ui, args) -> lis
         answer = ui.ask(f"Propellers must be OFF. Type {PROPS_OFF_PHRASE} to continue: ")
         if answer.strip().upper() != PROPS_OFF_PHRASE:
             results.append(CheckResult("rc_switches", title, SKIP, "operator did not confirm that the propellers are off", data=data))
+            results.append(rc_loss_not_run("the propellers were not confirmed off"))
             return results
     step_results = run_switch_steps(link, mapping, mode, ui, args.step_timeout)
     graded = [r for r in step_results if not r.step.restore]
@@ -325,16 +404,23 @@ def step_rc(link: MavLink, vehicle_params: dict, mode: str, ui: Ui, args) -> lis
     passed = sum(1 for r in graded if r.status in (PASS, WARN))
     details = [f"{r.step.key}: {r.status}: {r.detail}" for r in step_results if r.status != PASS]
     results.append(CheckResult("rc_switches", title, status, f"{passed} of {len(graded)} switch positions verified", details, data))
-    if not args.skip_rc_loss:
+    if args.skip_rc_loss:
+        results.append(CheckResult(
+            "rc_loss", RC_LOSS_TITLE, SKIP, "not run: --skip-rc-loss",
+            ["the transmitter-off failsafe test was skipped on request: run it before a flight sign-off"],
+        ))
+    else:
         results.append(step_rc_loss(link, mode, ui, args.step_timeout))
     return results
 
 
 def step_ekf(link: MavLink, env: str, threshold: float, settle: float, allow_no_gps: bool) -> CheckResult:
+    title = "EKF status (EKF_STATUS_REPORT)"
+
     def evaluate() -> CheckResult:
-        msg = link.last.get("EKF_STATUS_REPORT")
+        msg = link.request_fresh("EKF_STATUS_REPORT")
         if msg is None:
-            return checks.check_ekf(None, {}, env, threshold, allow_no_gps)
+            return stale_result("ekf", title, link, "EKF_STATUS_REPORT")
         variances = {
             "velocity": msg.velocity_variance,
             "pos_horiz": msg.pos_horiz_variance,
@@ -351,19 +437,105 @@ def step_ekf(link: MavLink, env: str, threshold: float, settle: float, allow_no_
     return result
 
 
-def step_prearm(link: MavLink, listen_s: float = 6.0) -> CheckResult:
-    start = len(link.statustexts)
-    link.run_prearm_checks()
-    link.pump(listen_s)
-    texts = [t for t in link.texts_since(start) if t.startswith("PreArm:")]
-    status = link.last.get("SYS_STATUS")
+def step_prearm(link: MavLink, listen_s: float = 6.0, cycles: int = 2) -> CheckResult:
+    """Runs the pre-arm checks `cycles` times and keeps the texts of each run:
+    one lost STATUSTEXT must not turn a real failure into a bench warning."""
+    per_cycle: list[list[str]] = []
+    for _ in range(cycles):
+        start = len(link.statustexts)
+        link.run_prearm_checks()
+        link.pump(listen_s)
+        per_cycle.append([t for t in link.texts_since(start) if t.startswith("PreArm:")])
+    status = link.request_fresh("SYS_STATUS")
     if status is None:
-        return checks.check_prearm(None, None, None, texts)
+        return stale_result("prearm", "Pre-arm readiness (SYS_STATUS + STATUSTEXT)", link, "SYS_STATUS")
     return checks.check_prearm(
         status.onboard_control_sensors_present,
         status.onboard_control_sensors_enabled,
         status.onboard_control_sensors_health,
-        texts,
+        [text for texts in per_cycle for text in texts],
+        per_cycle,
+    )
+
+
+def step_fence(link: MavLink, params: dict, env: str) -> CheckResult:
+    breach = None
+    if int(params.get("FENCE_ENABLE", 0)) == 1:
+        msg = link.request_fresh("FENCE_STATUS")
+        breach = None if msg is None else msg.breach_status
+    return checks.check_fence(params, env, breach)
+
+
+def step_battery(link: MavLink, params: dict) -> CheckResult:
+    status = link.request_fresh("SYS_STATUS")
+    if status is None:
+        return stale_result("battery", "Battery voltage (SYS_STATUS)", link, "SYS_STATUS")
+    cells = int(params.get("SBG_CELLS", 4) or 4)
+    return checks.check_battery(status.voltage_battery / 1000.0, params, cells)
+
+
+def step_scripts(link: MavLink) -> CheckResult:
+    faults = checks.script_fault_texts([text for (_, _, text) in link.statustexts])
+    counters: dict[str, checks.AliveCounter | None] = {}
+    for name in checks.SCRIPT_ALIVE_COUNTERS:
+        count = link.named_count.get(name, 0)
+        if not count:
+            counters[name] = None
+            continue
+        _, first_value = link.named_first[name]
+        counters[name] = checks.AliveCounter(count, first_value, link.named[name], round(link.age("NAMED:" + name), 2))
+    return checks.check_scripts(faults, counters)
+
+
+def step_params_final(expected: dict, downloaded: dict[str, float], initial: list[ParamDiff], link: MavLink) -> CheckResult:
+    """The parameter table at the end of the run (download plus every
+    PARAM_VALUE broadcast since) must still be the one that was diffed."""
+    title = "Parameters unchanged at the end of the run"
+    if not downloaded:
+        return CheckResult("params_final", title, FAIL, "no parameter table was downloaded")
+    final = dict(link.params)
+    changed = sorted(
+        name for name in set(downloaded) | set(final)
+        if name not in final or name not in downloaded or final[name] != downloaded[name]
+    )
+    before = {d.name: d.actual for d in initial}
+    new_diffs = [d for d in diff_profile(expected, final) if d.name not in before or before[d.name] != d.actual]
+    details = [f"{name}: {downloaded.get(name)} at the download, {final.get(name)} now" for name in changed[:20]]
+    details += [
+        f"{d.name}: now {'missing' if d.missing else format(d.actual, 'g')}, profile {d.expected:g} ({d.source})"
+        for d in new_diffs
+    ]
+    data = {"changed": changed, "new_mismatches": [d.name for d in new_diffs]}
+    if changed or new_diffs:
+        return CheckResult(
+            "params_final", title, FAIL, f"{len(changed)} parameter(s) changed during the run", details, data
+        )
+    return CheckResult("params_final", title, PASS, f"no parameter changed during the run ({len(final)} read)", data=data)
+
+
+def step_link_final(link: MavLink) -> CheckResult:
+    title = "MAVLink link alive at the end of the run"
+    status = link.request_fresh("SYS_STATUS")
+    hb_age = link.heartbeat_age()
+    data = {
+        "autopilot": list(link.autopilot) if link.autopilot else None,
+        "heartbeat_age_s": None if hb_age == float("inf") else round(hb_age, 2),
+        "foreign_senders": {f"{sysid}/{compid}": count for (sysid, compid), count in sorted(link.foreign.items())},
+    }
+    if status is None or not link.alive():
+        return CheckResult(
+            "link", title, FAIL, "link lost before the end of the run",
+            [
+                f"last autopilot heartbeat {_age_text(hb_age)} (limit {MAX_HEARTBEAT_AGE_S:g} s)",
+                f"no SYS_STATUS within {FRESH_TIMEOUT_S:g} s of asking for it",
+                "results that rely on the end of the run cannot be trusted",
+            ],
+            data,
+        )
+    sysid, compid = link.autopilot  # type: ignore[misc]
+    return CheckResult(
+        "link", title, PASS,
+        f"autopilot {sysid}/{compid}: heartbeat {hb_age:.1f} s old, fresh SYS_STATUS received", data=data,
     )
 
 
@@ -385,6 +557,8 @@ def run(args, ui: Ui | None = None, link_factory: Callable[..., MavLink] = MavLi
     except (FileNotFoundError, ValueError) as exc:
         ui.say(f"profile error: {exc}")
         return 3
+    overrides = profile_overrides(args.params_dir, args.profile_base)
+    integrity = check_profile_integrity(profile, overrides)
     expected = profile.expected
     scripts_dir = args.scripts_dir or str(default_metadata_path().parent.parent / "scripts")
     try:
@@ -413,6 +587,7 @@ def run(args, ui: Ui | None = None, link_factory: Callable[..., MavLink] = MavLi
             ui.say(f"         {detail}")
 
     try:
+        record(integrity)
         request_streams(link)
         record(step_firmware(link))
 
@@ -422,6 +597,12 @@ def run(args, ui: Ui | None = None, link_factory: Callable[..., MavLink] = MavLi
         except LinkError as exc:
             record(CheckResult("params", "Parameters against the selected profile", FAIL, str(exc)))
             vehicle_params = {}
+        if mode == "sitl":
+            refusal = sitl_refusal(vehicle_params, ui, args)
+            if refusal:
+                ui.say(refusal)
+                return 3
+        diffs: list[ParamDiff] = []
         if vehicle_params:
             diffs = diff_profile(expected, vehicle_params)
             record(checks.check_params(diffs, len(expected), len(vehicle_params), script_names))
@@ -438,13 +619,14 @@ def run(args, ui: Ui | None = None, link_factory: Callable[..., MavLink] = MavLi
         record(step_ekf(link, args.env, threshold, args.settle, args.allow_no_gps))
         record(step_prearm(link))
 
-        fence_msg = link.last.get("FENCE_STATUS")
-        record(checks.check_fence(vehicle_params, args.env, getattr(fence_msg, "breach_status", None)))
-        record(checks.check_failsafes(vehicle_params, args.env))
-        status = link.last.get("SYS_STATUS")
-        voltage = status.voltage_battery / 1000.0 if status is not None else None
-        cells = int(vehicle_params.get("SBG_CELLS", 4) or 4)
-        record(checks.check_battery(voltage, vehicle_params, cells))
+        # the live table: the download plus every PARAM_VALUE broadcast since
+        final_params = dict(link.params) if vehicle_params else {}
+        record(step_fence(link, final_params, args.env))
+        record(checks.check_failsafes(final_params, args.env))
+        record(step_scripts(link))
+        record(step_battery(link, final_params))
+        record(step_params_final(expected, vehicle_params, diffs, link))
+        record(step_link_final(link))
     finally:
         link.rc_override_values = None
         link.close()
@@ -453,6 +635,13 @@ def run(args, ui: Ui | None = None, link_factory: Callable[..., MavLink] = MavLi
         notes.append("Simulator run: the tool sent RC overrides in place of the transmitter.")
     if profile.extra:
         notes.append("Extra overlays were part of the expected profile: " + ", ".join(profile.extra_names))
+    if overrides:
+        notes.append("Custom profile (" + ", ".join(overrides) + "): not a flight sign-off.")
+    if args.skip_rc_loss:
+        notes.append("--skip-rc-loss: the transmitter-off failsafe test was not run. Not a flight sign-off.")
+    if link.foreign:
+        senders = ", ".join(f"{s}/{c} ({n})" for (s, c), n in sorted(link.foreign.items()))
+        notes.append(f"Ignored {sum(link.foreign.values())} message(s) from other MAVLink senders: {senders}.")
     info = RunInfo(
         connect=args.connect,
         mode=mode,
@@ -464,6 +653,12 @@ def run(args, ui: Ui | None = None, link_factory: Callable[..., MavLink] = MavLi
         finished_utc=datetime.now(timezone.utc),
         extra_overlays=profile.extra_names,
         notes=notes,
+        profile_sha256={
+            **{item["name"]: item["sha256"] for item in integrity.data.get("files", [])},
+            **{item["name"]: item["sha256"] for item in integrity.data.get("extra_overlays", [])},
+        },
+        profile_overrides=overrides,
+        required_checks=list(REQUIRED_CHECKS),
     )
     md_path, json_path = write_reports(args.out_dir, info, results)
     verdict = checks.overall_verdict(results)

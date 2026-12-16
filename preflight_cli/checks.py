@@ -52,6 +52,17 @@ SYS_STATUS_RC = 0x10000
 
 SAFETY_SWITCH_TEXT = "safety switch"
 
+# STATUSTEXT from a failing Lua script: an error of the scripting engine, or
+# the "internal error" report of the pcall wrapper in scripts/*.lua.
+SCRIPT_FAULT_PREFIXES = ("Lua:", "Scripting:")
+SCRIPT_FAULT_TEXT = "internal error"
+# NAMED_VALUE_FLOAT counters that each safety script sends once per second
+SCRIPT_ALIVE_COUNTERS = {"WDG_ALIVE": "companion_watchdog.lua", "SBG_ALIVE": "smart_battery_guard.lua"}
+SCRIPT_ALIVE_MAX_AGE_S = 3.0
+
+MODE_RTL = 6
+MODE_SMART_RTL = 21
+
 
 @dataclass
 class CheckResult:
@@ -279,8 +290,11 @@ def check_rc_link(
     if not chancount and override:
         details.append("simulator: channel values come from MAVLink RC overrides, there is no receiver")
     elif not chancount:
-        statuses.append(WARN)
-        details.append("channel count is 0: the values come from MAVLink RC overrides, not from the receiver")
+        statuses.append(FAIL)
+        details.append(
+            "channel count is 0: the values come from MAVLink RC overrides, not from the receiver. "
+            "A flight sign-off needs the receiver"
+        )
     elif chancount < 8:
         statuses.append(FAIL)
         details.append(f"{chancount} channels, need 8")
@@ -381,7 +395,12 @@ def check_prearm(
     enabled: int | None,
     health: int | None,
     prearm_texts: Sequence[str],
+    cycles: Sequence[Sequence[str]] | None = None,
 ) -> CheckResult:
+    """cycles: the PreArm texts of each MAV_CMD_RUN_PREARM_CHECKS run. When
+    given, "only the safety switch" is accepted only if every run reported
+    the safety switch: a cycle without it means texts were lost, and a lost
+    text may have been a second reason."""
     title = "Pre-arm readiness (SYS_STATUS + STATUSTEXT)"
     if present is None or enabled is None or health is None:
         return CheckResult("prearm", title, FAIL, "no SYS_STATUS")
@@ -397,6 +416,17 @@ def check_prearm(
     if "pre-arm check" in bad and not safety_only:
         details.append("the pre-arm bit is not healthy and the autopilot gave no reason: run again in 10 s")
         return CheckResult("prearm", title, FAIL, "pre-arm check not passed", details, data)
+    if safety_only and cycles is not None and "pre-arm check" in bad:
+        incomplete = [
+            index for index, texts in enumerate(cycles, start=1)
+            if not any(SAFETY_SWITCH_TEXT in text.lower() for text in texts)
+        ]
+        if incomplete:
+            details.append(
+                f"pre-arm cycle(s) {incomplete} of {len(cycles)} gave no reason while the pre-arm bit is unhealthy: "
+                "a reason was lost on the link. Run again"
+            )
+            return CheckResult("prearm", title, FAIL, "pre-arm reasons incomplete", details, data)
     if safety_only:
         details.append("only the safety switch blocks arming: expected on the bench. Press it at the flight line only")
         return CheckResult("prearm", title, WARN, "ready except for the hardware safety switch", details, data)
@@ -428,13 +458,13 @@ def check_fence(params: Mapping[str, float], env: str, breach_status: int | None
     if not fence_type & 1:
         statuses.append(FAIL)
         details.append("FENCE_TYPE bit 0 (maximum altitude) is not set")
+    if rtl_alt + margin >= alt_max:
+        statuses.append(FAIL)
+        details.append(f"RTL_ALT_M {rtl_alt:g} + FENCE_MARGIN {margin:g} is not below FENCE_ALT_MAX {alt_max:g}")
     if env == "outdoor":
         if not fence_type & 2:
             statuses.append(FAIL)
             details.append("FENCE_TYPE bit 1 (circle) is not set for outdoor flight")
-        if rtl_alt + margin >= alt_max:
-            statuses.append(FAIL)
-            details.append(f"RTL_ALT_M {rtl_alt:g} + FENCE_MARGIN {margin:g} is not below FENCE_ALT_MAX {alt_max:g}")
         if radius <= margin:
             statuses.append(FAIL)
             details.append(f"FENCE_RADIUS {radius:g} is not above FENCE_MARGIN {margin:g}")
@@ -445,10 +475,15 @@ def check_fence(params: Mapping[str, float], env: str, breach_status: int | None
         if int(params.get("GPS1_TYPE", 0)) != 0:
             statuses.append(FAIL)
             details.append("GPS1_TYPE is not 0 for the indoor profile")
+        # optical flow height limit (RNGFND1_MAX x 0.7 - 1.0 m, at least 1 m)
+        height_limit = max(params.get("RNGFND1_MAX", 0.0) * 0.7 - 1.0, 1.0)
+        if rtl_alt > height_limit:
+            statuses.append(FAIL)
+            details.append(f"RTL_ALT_M {rtl_alt:g} is above the indoor height limit {height_limit:.1f} m: an RTL would climb into the net")
     if breach_status is None:
         if enable == 1:
-            statuses.append(WARN)
-            details.append("no FENCE_STATUS message received")
+            statuses.append(FAIL)
+            details.append("no fresh FENCE_STATUS: the breach state is unknown")
     elif breach_status != 0:
         statuses.append(FAIL)
         details.append("FENCE_STATUS reports a breach")
@@ -489,6 +524,10 @@ def check_failsafes(params: Mapping[str, float], env: str) -> CheckResult:
     if env == "indoor":
         need(get("FS_THR_ENABLE") == 3, "indoor: FS_THR_ENABLE must be 3 (always land), RTL needs GPS")
         need(get("BATT_FS_LOW_ACT") == 1, "indoor: BATT_FS_LOW_ACT must be 1 (land), RTL needs GPS")
+        rtl_positions = [
+            index for index in range(1, 7) if int(get(f"FLTMODE{index}")) in (MODE_RTL, MODE_SMART_RTL)
+        ]
+        need(not rtl_positions, f"indoor: flight mode position(s) {rtl_positions} select RTL, which needs GPS and climbs")
     need(get("ARMING_SKIPCHK") == 0, "ARMING_SKIPCHK is not 0: some pre-arm checks are skipped")
     need(get("SCR_ENABLE") == 1, "SCR_ENABLE is not 1: the Lua safety scripts do not run")
     need("WDG_ENABLE" in params and get("WDG_ENABLE") == 1, "WDG_ENABLE missing or 0: companion watchdog is not active")
@@ -504,6 +543,63 @@ def check_failsafes(params: Mapping[str, float], env: str) -> CheckResult:
     if statuses:
         return CheckResult("failsafes", title, FAIL, f"{len(details)} failsafe problem(s)", details, data)
     return CheckResult("failsafes", title, PASS, "radio, ground station, EKF, battery and script failsafes are set", data=data)
+
+
+def script_fault_texts(texts: Sequence[str]) -> list[str]:
+    """STATUSTEXT lines that show a failing Lua script, in arrival order."""
+    return [t for t in texts if t.startswith(SCRIPT_FAULT_PREFIXES) or SCRIPT_FAULT_TEXT in t.lower()]
+
+
+@dataclass(frozen=True)
+class AliveCounter:
+    """What arrived of one script alive counter during the run."""
+
+    count: int
+    first: float
+    last: float
+    age_s: float  # seconds since the last copy, at the time of the check
+
+
+def check_scripts(fault_texts: Sequence[str], counters: Mapping[str, AliveCounter | None]) -> CheckResult:
+    """The Lua safety scripts must run without a fault for the whole run:
+    no error STATUSTEXT, and each alive counter advanced and is current."""
+    title = "Lua safety scripts running (STATUSTEXT faults, alive counters)"
+    details: list[str] = []
+    statuses: list[str] = []
+    distinct = list(dict.fromkeys(fault_texts))
+    if distinct:
+        statuses.append(FAIL)
+        details.append(f"{len(fault_texts)} script fault message(s) during the run:")
+        details += distinct[:5]
+        if len(distinct) > 5:
+            details.append(f"... and {len(distinct) - 5} more")
+    for name, script in SCRIPT_ALIVE_COUNTERS.items():
+        counter = counters.get(name)
+        if counter is None or counter.count == 0:
+            statuses.append(FAIL)
+            details.append(f"no {name} counter: {script} on the vehicle is missing, stopped, or older than this repository")
+        elif counter.count < 2 or not counter.last > counter.first:
+            statuses.append(FAIL)
+            details.append(f"{name} did not advance ({counter.count} message(s)): {script} is not running")
+        elif counter.age_s > SCRIPT_ALIVE_MAX_AGE_S:
+            statuses.append(FAIL)
+            details.append(f"{name} stopped {counter.age_s:.1f} s before the end of the run: {script} has stopped")
+    data = {
+        "faults": distinct[:20],
+        "counters": {
+            name: (None if counters.get(name) is None else asdict(counters[name]))  # type: ignore[arg-type]
+            for name in SCRIPT_ALIVE_COUNTERS
+        },
+    }
+    if statuses:
+        dead = len(statuses) - (1 if distinct else 0)
+        parts = ([f"{len(fault_texts)} script fault message(s)"] if distinct else []) + (
+            [f"{dead} script(s) not proven alive"] if dead else []
+        )
+        return CheckResult("scripts", title, FAIL, ", ".join(parts), details, data)
+    return CheckResult(
+        "scripts", title, PASS, "both scripts alive for the whole run, no script fault message", data=data
+    )
 
 
 def check_battery(voltage: float | None, params: Mapping[str, float], cells: int = 4) -> CheckResult:

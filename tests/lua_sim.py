@@ -19,7 +19,7 @@ except ImportError:  # pragma: no cover - older lupa builds have one runtime
 
 PRELUDE = r"""
 SIM = {
-   now_ms = 0, params = {}, tables = {}, texts = {}, named = {}, named_count = 0,
+   now_ms = 0, params = {}, tables = {}, texts = {}, named = {}, named_count = 0, named_counts = {},
    mode = 0, armed = false, flying = false,
    set_mode_calls = {}, refuse_modes = {}, rx = {}, registered = {},
    batt = {instances = 1, healthy = true, voltage = 16.6, current = 0.0, consumed = 0.0,
@@ -71,6 +71,7 @@ function gcs:send_named_float(name, value)
    assert(#name <= 10, "NAMED_VALUE_FLOAT name longer than 10 characters")
    SIM.named[name] = value
    SIM.named_count = SIM.named_count + 1
+   SIM.named_counts[name] = (SIM.named_counts[name] or 0) + 1
 end
 
 vehicle = {}
@@ -207,3 +208,6 @@ class LuaSim:
 
     def named(self, name: str):
         return self.sim.named[name]
+
+    def named_count(self, name: str) -> int:
+        return int(self.sim.named_counts[name] or 0)

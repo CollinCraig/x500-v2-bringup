@@ -31,7 +31,7 @@ NOT_PARAMETERS = {
     # removed on purpose, named in docs/06
     "BRD_SER5_RTSCTS",
     # telemetry names, build options, environment variables, MAVLink names
-    "SBG_PCT", "SBG_VREST", "SBG_LOAD", "RANGEFINDER_MAVLINK", "OPTICALFLOW_MAV", "RC_CRSF",
+    "SBG_PCT", "SBG_VREST", "SBG_LOAD", "SBG_ALIVE", "WDG_ALIVE", "RANGEFINDER_MAVLINK", "OPTICALFLOW_MAV", "RC_CRSF",
     "AP_OPENDRONEID_ENABLED", "ARDUPILOT_SITL_BIN", "X500_PRIVATE_DENYLIST", "MAV_COMP_ID_ONBOARD_COMPUTER",
     "EXT5V_V", "NAMED_VALUE_FLOAT",
 }
@@ -114,7 +114,7 @@ def test_docs_quote_enough_parameters_to_make_the_check_useful(repo_root):
                    "<YOUR_FAA_REGISTRATION_NUMBER>"]),
         (DOCS[4], ["| CH5 | Arm / disarm |", "| CH7 | Motor Emergency Stop |", "| CH8 | EKF source |", "STABILIZE",
                    "ALT_HOLD", "LOITER", "GUIDED", "RTL", "LAND", "PROPS OFF", "1231 to 1360"]),
-        (DOCS[5], ["V4.7.2", "fb773567", "5687", "4.8.0-dev", "165", "171"]),
+        (DOCS[5], ["V4.7.2", "fb773567", "5687", "4.8.0-dev", "166", "172"]),
     ],
 )
 def test_document_keeps_its_key_numbers(repo_root, name, needles):

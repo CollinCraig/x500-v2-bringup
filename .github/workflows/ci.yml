@@ -23,4 +23,4 @@ jobs:
       - name: Install project and test dependencies
         run: python -m pip install -e ".[test]"
       - name: Run offline tests
-        run: pytest -v -k "not sitl"
+        run: pytest -v -m "not sitl"

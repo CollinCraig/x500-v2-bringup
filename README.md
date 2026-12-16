@@ -10,9 +10,12 @@ The parameter profiles were checked against ArduCopter 4.7.2 metadata,
 exercised across six scenarios in ArduCopter 4.8.0-dev SITL, and verified on a
 physical Holybro Pixhawk 6C over USB running official ArduCopter 4.7.3
 (`165/165` profile parameters matched, both Lua safety scripts booted cleanly
-with live `NAMED_VALUE_FLOAT` telemetry and zero Lua errors). Carrier power,
-RF link, sensor calibration, and first flight remain pending. Keep the
-propellers OFF for all bench work.
+with live `NAMED_VALUE_FLOAT` telemetry and zero Lua errors). That hardware
+check used the earlier 165-parameter profile and the earlier scripts. The
+profile now has 166 parameters (`WDG_CHAN`, and LAND on position 5 indoors)
+and both scripts changed, so load them and run `x500-preflight` again.
+Carrier power, RF link, sensor calibration, and first flight remain pending.
+Keep the propellers OFF for all bench work.
 
 ## Hardware
 
@@ -33,7 +36,7 @@ propellers OFF for all bench work.
 
 | Path | Content |
 | --- | --- |
-| `params/` | Six `.param` files: one base, two batteries, two environments, OpenDroneID |
+| `params/` | Six `.param` files: one base, two batteries, two environments, OpenDroneID. `MANIFEST.sha256` holds their hashes |
 | `scripts/` | `companion_watchdog.lua`, `smart_battery_guard.lua` and their README |
 | `preflight_cli/` | `x500-preflight`: props-off bench check over MAVLink with a Markdown and JSON sign-off |
 | `docs/` | Six procedures: power bring-up, motors and calibration, first flights, OpenDroneID, radio, parameter versions |
@@ -81,8 +84,8 @@ parameter.
 
 | Script | Behaviour |
 | --- | --- |
-| `companion_watchdog.lua` | In GUIDED, no heartbeat from the Pi for more than 1.5 s: LOITER. With a low battery: LAND |
-| `smart_battery_guard.lua` | Reserve warning at 20 percent and critical at 10 percent, corrected for load sag, with separate LiPo and Li-ion curves |
+| `companion_watchdog.lua` | In GUIDED, no heartbeat from the Pi on TELEM2 for more than 1.5 s: LOITER. With a low battery, or no valid battery voltage: LAND |
+| `smart_battery_guard.lua` | Reserve warning at 20 percent and critical at 10 percent, corrected for load sag, with separate LiPo and Li-ion curves. A sustained loaded cell floor lands. Invalid battery data and a wrong cell count are reported |
 
 In GUIDED, keep the throttle stick in the centre. The watchdog gives control
 to LOITER, and LOITER uses the stick position that it finds.
@@ -101,7 +104,7 @@ Examples:
 x500-preflight --connect /dev/ttyACM0 --battery zeee --env outdoor --opendroneid --interactive
 x500-preflight --connect COM7:57600 --battery auline --env outdoor --interactive
 x500-preflight --connect udpin:0.0.0.0:14550 --battery zeee --env indoor --non-interactive
-x500-preflight --connect tcp:127.0.0.1:5760 --battery zeee --env outdoor --sitl
+x500-preflight --connect tcp:127.0.0.1:5760 --battery zeee --env outdoor --sitl --props-off
 ```
 
 | Option | Function |
@@ -110,16 +113,35 @@ x500-preflight --connect tcp:127.0.0.1:5760 --battery zeee --env outdoor --sitl
 | `--battery auline` or `zeee` | Battery file that the vehicle must have |
 | `--env outdoor` or `indoor` | Environment file that the vehicle must have |
 | `--opendroneid` | Also expect `opendroneid_template.param` |
-| `--profile-base FILE` | A different base file |
+| `--profile-base FILE`, `--params-dir DIR` | A different base file or profile directory. The report is then not a flight sign-off, and it FAILS if a safety setting is weaker than in `params/` |
+| `--extra-overlay FILE` | Extra file loaded last (test rigs, simulators). The report is then not a flight sign-off |
 | `--interactive` | Tells you which switch to move, and checks each position |
-| `--non-interactive` | No prompts. The switch test is reported as NOT DONE |
-| `--sitl` | Simulator only. The tool sends RC overrides. Refused on a port that is not a loopback endpoint |
+| `--non-interactive` | No prompts. The switch test and the RC loss test are reported as NOT DONE |
+| `--skip-rc-loss` | Leaves out the transmitter-off test. It is reported as NOT DONE: the run is INCOMPLETE and not a flight sign-off |
+| `--sitl` | Simulator only. The tool sends RC overrides. Refused on a port that is not a loopback endpoint, and refused before the first override unless the vehicle has `SIM_*` parameters and you type PROPS OFF |
+| `--props-off` | With `--sitl`: confirms that no propeller is fitted, in place of the typed PROPS OFF |
 | `--out-dir DIR` | Report directory. Default: `./signoffs/` (ignored by git) |
 
-Checks: firmware version, each parameter of the selected profile, calibration
-state, MTF-01P rangefinder and optical flow messages, RC link, 13 switch
-positions (arm, 6 flight modes, Motor Emergency Stop, EKF source), RC loss,
-EKF status, pre-arm state, geofence, failsafes, battery voltage.
+Checks: profile files (SHA-256 against `params/MANIFEST.sha256`), firmware
+version, each parameter of the selected profile, calibration state, MTF-01P
+rangefinder and optical flow messages, RC link (from the receiver, not from
+RC overrides), 13 switch positions (arm, 6 flight modes, Motor Emergency
+Stop, EKF source), RC loss, EKF status, pre-arm state (two runs of the
+pre-arm checks), geofence, failsafes, Lua scripts (no fault message, both
+alive counters running), battery voltage, parameters unchanged at the end
+of the run, and the link still alive at the end.
+
+The tool listens only to the autopilot it locked onto (system and component
+ID of the first autopilot heartbeat). Messages from other senders are
+counted in the report and never used. Each check asks for a fresh copy of
+the message it needs. If none arrives within 3 s, or the last autopilot
+heartbeat is older than 3 s, the check FAILS: a copy from earlier in the run
+is never used.
+
+A report is a flight sign-off only if `valid_for_flight_signoff` is true in
+the JSON: verdict PASS, every check present and done, the canonical profile
+files, no extra overlay, no simulator. Otherwise the Markdown report starts
+with the reasons, and the JSON lists them in `signoff_blockers`.
 
 The tool only reads from the vehicle. It does not set parameters and it does
 not arm. The arm switch is tested with the Motor Emergency Stop on, so the
@@ -130,7 +152,7 @@ vehicle cannot arm during the test.
 | 0 | PASS |
 | 1 | FAIL |
 | 2 | INCOMPLETE: a necessary step was not done |
-| 3 | Usage or link error |
+| 3 | Usage or link error, or `--sitl` refused (not a simulator, or propellers not confirmed off) |
 
 Each run writes `bench-signoff-<UTC time>-<battery>-<env>.md` and `.json`.
 
@@ -138,9 +160,13 @@ Each run writes `bench-signoff-<UTC time>-<battery>-<env>.md` and `.json`.
 
 ```
 python3 tools/validate_params.py
+python3 tools/profile_manifest.py
 python3 -m pytest
 python3 tools/hygiene_check.py
 ```
+
+After any change to a file in `params/`, write the manifest again in the
+same commit: `python3 tools/profile_manifest.py --write`.
 
 The SITL tests need an ArduCopter SITL binary. Without it, pytest skips them.
 

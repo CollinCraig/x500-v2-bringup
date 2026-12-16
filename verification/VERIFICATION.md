@@ -3,6 +3,14 @@
 Date of the run: 2026-12-08 (UTC). All results in this file are from real
 runs. The transcripts are in this directory.
 
+Status on 2026-12-16: the safety hardening of the profile, both Lua scripts
+and the preflight tool came after this run. The profile now has 166 names
+(172 with OpenDroneID) and 20 script parameters, the scripts send alive
+counters, and the tool has new checks and `--props-off`. The offline tests
+were run again on that change. The SITL scenarios were not, because no SITL
+binary was available. Run `python3 tools/verify_sitl.py all` again before
+relying on the SITL results below.
+
 ## 1. Environment
 
 | Item | Value |

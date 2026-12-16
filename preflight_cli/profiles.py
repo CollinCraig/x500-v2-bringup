@@ -33,6 +33,8 @@ class Profile:
     opendroneid: bool
     files: list[ParamFile] = field(default_factory=list)
     extra: list[ParamFile] = field(default_factory=list)
+    paths: list[Path] = field(default_factory=list)
+    extra_paths: list[Path] = field(default_factory=list)
 
     @property
     def expected(self) -> dict[str, ParamEntry]:
@@ -71,6 +73,8 @@ def load_profile(
         if not path.is_file():
             raise FileNotFoundError(f"profile file not found: {path}")
         profile.files.append(parse_param_file(path))
+        profile.paths.append(path)
     for extra in extra_overlays or []:
         profile.extra.append(parse_param_file(extra))
+        profile.extra_paths.append(Path(extra))
     return profile

@@ -215,10 +215,10 @@ def test_profile_file_line_counts(param_files):
     assert counts == {
         "battery_auline_4s_4500_liion.param": 13,
         "battery_zeee_4s_3300_lipo.param": 13,
-        "env_indoor_cage.param": 45,
-        "env_outdoor_dbrca.param": 45,
+        "env_indoor_cage.param": 46,
+        "env_outdoor_dbrca.param": 46,
         "opendroneid_template.param": 6,
-        "x500_v2_base.param": 151,
+        "x500_v2_base.param": 152,
     }
 
 
@@ -237,9 +237,10 @@ def test_script_params_from_lua_text():
     assert script_params_from_lua("gcs:send_text(6, 'no table here')") == {}
 
 
-def test_repo_scripts_define_19_parameters(script_params):
-    assert len(script_params) == 19
-    assert sum(1 for n in script_params if n.startswith("WDG_")) == 7
+def test_repo_scripts_define_20_parameters(script_params):
+    assert len(script_params) == 20
+    assert sum(1 for n in script_params if n.startswith("WDG_")) == 8
+    assert script_params["WDG_CHAN"] == 2
     assert sum(1 for n in script_params if n.startswith("SBG_")) == 12
     assert script_params["WDG_TIMEOUT_MS"] == 1500
     assert script_params["WDG_COMPID"] == 191

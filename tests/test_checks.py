@@ -174,8 +174,9 @@ def test_rc_override_input_is_named():
     simulator = checks.check_rc_link(0, 255, GOOD_CHANNELS, override=True)
     assert simulator.status == PASS and "simulator" in simulator.summary
     assert simulator.data["source"] == "mavlink_override"
+    # P2-11: outside --sitl, override-only RC is a FAIL, not a WARN (a WARN counts as a PASS)
     hardware = checks.check_rc_link(0, 255, GOOD_CHANNELS)
-    assert hardware.status == WARN and "not from the receiver" in hardware.details[0]
+    assert hardware.status == FAIL and "not from the receiver" in hardware.details[0]
 
 
 # -- EKF ----------------------------------------------------------------------
@@ -305,7 +306,9 @@ def test_fence_problems(env, change, fragment):
 def test_fence_breach_and_missing_status():
     params = profile_values("zeee", "outdoor")
     assert checks.check_fence(params, "outdoor", 1).status == FAIL
-    assert checks.check_fence(params, "outdoor", None).status == WARN
+    # P1-5: no fresh FENCE_STATUS means the breach state is unknown: FAIL, not WARN
+    missing = checks.check_fence(params, "outdoor", None)
+    assert missing.status == FAIL and "no fresh FENCE_STATUS" in " ".join(missing.details)
 
 
 def test_wrong_environment_file_is_caught():

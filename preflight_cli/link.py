@@ -1,10 +1,21 @@
 """MAVLink connection wrapper with a simple blocking message pump.
 
 The preflight tool is a listener. Through this class it only ever sends:
-heartbeats, parameter read requests, message interval requests and the
-"run pre-arm checks" command. The one exception is --sitl mode: the tool
-then also sends RC overrides, and the CLI refuses that mode on anything but
-a loopback endpoint.
+heartbeats, parameter read requests, message interval and message requests
+and the "run pre-arm checks" command. The one exception is --sitl mode: the
+tool then also sends RC overrides, and the CLI refuses that mode unless the
+endpoint is a loopback one, the vehicle has SIM_* parameters and the
+operator confirmed that the propellers are off.
+
+Only the autopilot is listened to. The first HEARTBEAT from an autopilot
+(component 1, not a ground station, companion or other peripheral) locks
+the link onto that system and component ID. Every message from any other
+sender (a companion computer, a second vehicle, another ground station) is
+dropped and counted in `foreign`.
+
+Every stored message carries its receive time. `age()`, `fresh()` and
+`request_fresh()` let a check refuse a cached copy from a link that has gone
+silent.
 """
 
 from __future__ import annotations
@@ -12,6 +23,7 @@ from __future__ import annotations
 import os
 import re
 import time
+from collections import Counter
 from typing import Callable, Iterable
 
 # pymavlink speaks MAVLink 1 unless this is set before the first import.
@@ -20,6 +32,32 @@ os.environ.setdefault("MAVLINK20", "1")
 from pymavlink import mavutil  # noqa: E402
 
 MAV = mavutil.mavlink
+
+# A check may use a stored message only if it is at most this old, and only
+# while the last autopilot heartbeat is at most MAX_HEARTBEAT_AGE_S old.
+MAX_MESSAGE_AGE_S = 2.0
+MAX_HEARTBEAT_AGE_S = 3.0
+# How long a check waits for a copy received after it asked for one.
+FRESH_TIMEOUT_S = 3.0
+
+# HEARTBEAT types that are never the autopilot, even on component 1.
+NOT_AUTOPILOT_TYPES = {
+    MAV.MAV_TYPE_GCS,
+    MAV.MAV_TYPE_ONBOARD_CONTROLLER,
+    MAV.MAV_TYPE_GIMBAL,
+    MAV.MAV_TYPE_ADSB,
+    MAV.MAV_TYPE_CAMERA,
+    MAV.MAV_TYPE_ODID,
+}
+
+
+def is_autopilot_heartbeat(msg) -> bool:
+    return (
+        msg.get_type() == "HEARTBEAT"
+        and msg.get_srcComponent() == MAV.MAV_COMP_ID_AUTOPILOT1
+        and msg.type not in NOT_AUTOPILOT_TYPES
+        and msg.autopilot != MAV.MAV_AUTOPILOT_INVALID
+    )
 
 
 class LinkError(RuntimeError):
@@ -86,12 +124,21 @@ class MavLink:
         self._chunks: dict[tuple[int, int, int], dict[int, str]] = {}
         self.last: dict[str, object] = {}
         self.last_time: dict[str, float] = {}
+        # receive order of accepted messages: "arrived after the request" must not
+        # depend on the clock resolution (about 15 ms for time.time() on Windows)
+        self.rx_seq = 0
+        self.last_seq: dict[str, int] = {}
         self.counts: dict[str, int] = {}
         self.params: dict[str, float] = {}
         self.param_count: int | None = None
         self.target_system = 1
         self.target_component = 1
         self.named: dict[str, float] = {}
+        self.named_first: dict[str, tuple[float, float]] = {}  # name -> (time, value) of the first copy
+        self.named_count: dict[str, int] = {}
+        self.autopilot: tuple[int, int] | None = None  # (system, component) the link is locked onto
+        self.foreign: Counter = Counter()  # (system, component) -> messages dropped after the lock
+        self.dropped_before_lock = 0
         self.rc_override_values: dict[int, int] | None = None
         self._last_rc = 0.0
         self.listeners: list[Callable[[object], None]] = []
@@ -125,13 +172,32 @@ class MavLink:
             values[channel - 1] = pwm
         self.conn.mav.rc_channels_override_send(self.target_system, self.target_component, *values)
 
+    def _accept(self, msg) -> bool:
+        """True for a message of the autopilot that the link is locked onto."""
+        source = (msg.get_srcSystem(), msg.get_srcComponent())
+        if self.autopilot is None:
+            if not is_autopilot_heartbeat(msg):
+                self.dropped_before_lock += 1
+                return False
+            self.autopilot = source
+            self.target_system, self.target_component = source
+            return True
+        if source != self.autopilot:
+            self.foreign[source] += 1
+            return False
+        return True
+
     def _handle(self, msg) -> None:
         mtype = msg.get_type()
         if mtype == "BAD_DATA":
             return
+        if not self._accept(msg):
+            return
         now = time.time()
+        self.rx_seq += 1
         self.last[mtype] = msg
         self.last_time[mtype] = now
+        self.last_seq[mtype] = self.rx_seq
         self.counts[mtype] = self.counts.get(mtype, 0) + 1
         if mtype == "STATUSTEXT":
             text = msg.text.rstrip("\x00")
@@ -150,13 +216,14 @@ class MavLink:
             self.params[msg.param_id] = msg.param_value
             self.param_count = msg.param_count
         elif mtype == "NAMED_VALUE_FLOAT":
-            self.named[msg.name.rstrip(chr(0))] = msg.value
-        elif mtype == "HEARTBEAT":
-            if msg.get_srcComponent() == MAV.MAV_COMP_ID_AUTOPILOT1 and msg.type != MAV.MAV_TYPE_GCS:
-                self.last["AP_HEARTBEAT"] = msg
-                self.last_time["AP_HEARTBEAT"] = now
-                self.target_system = msg.get_srcSystem()
-                self.target_component = msg.get_srcComponent()
+            name = msg.name.rstrip(chr(0))
+            self.named[name] = msg.value
+            self.named_first.setdefault(name, (now, msg.value))
+            self.named_count[name] = self.named_count.get(name, 0) + 1
+            self.last_time["NAMED:" + name] = now
+        elif mtype == "HEARTBEAT" and is_autopilot_heartbeat(msg):
+            self.last["AP_HEARTBEAT"] = msg
+            self.last_time["AP_HEARTBEAT"] = now
         for listener in self.listeners:
             listener(msg)
 
@@ -200,6 +267,40 @@ class MavLink:
     def armed(self) -> bool:
         hb = self.last.get("AP_HEARTBEAT")
         return bool(hb and hb.base_mode & MAV.MAV_MODE_FLAG_SAFETY_ARMED)
+
+    def age(self, key: str) -> float:
+        """Seconds since the last message of this type (or "AP_HEARTBEAT",
+        or "NAMED:<name>") arrived. Infinite if it never arrived."""
+        stamp = self.last_time.get(key)
+        return float("inf") if stamp is None else time.time() - stamp
+
+    def heartbeat_age(self) -> float:
+        return self.age("AP_HEARTBEAT")
+
+    def alive(self) -> bool:
+        return self.heartbeat_age() <= MAX_HEARTBEAT_AGE_S
+
+    def fresh(self, mtype: str, max_age: float = MAX_MESSAGE_AGE_S):
+        """The stored message if it is at most max_age old and the autopilot
+        heartbeat is current, else None. Never a copy from a silent link."""
+        if self.age(mtype) > max_age or not self.alive():
+            return None
+        return self.last.get(mtype)
+
+    def request_fresh(self, mtype: str, timeout: float = FRESH_TIMEOUT_S):
+        """Ask the autopilot for mtype and return the first copy that arrives
+        after the request (from the reply or from the stream). None if the
+        link stays silent for `timeout` or the heartbeat is stale."""
+        since = self.rx_seq
+        msg_id = getattr(MAV, f"MAVLINK_MSG_ID_{mtype}")
+        self.request_message(msg_id)
+        try:
+            self.wait(lambda: self.last_seq.get(mtype, 0) > since, timeout, f"fresh {mtype}")
+        except LinkTimeout:
+            return None
+        if not self.alive():
+            return None
+        return self.last[mtype]
 
     def texts_since(self, index: int) -> list[str]:
         return [text for (_, _, text) in self.statustexts[index:]]

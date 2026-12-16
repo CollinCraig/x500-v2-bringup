@@ -24,11 +24,11 @@ Do not load these files on ArduCopter 4.5 or 4.6. Many names are different
 
 ## 2. Parameters that are not in the firmware metadata
 
-The two Lua scripts add 19 parameters. They exist only when the scripts run.
+The two Lua scripts add 20 parameters. They exist only when the scripts run.
 
 | Prefix | Count | Script | Table key |
 | --- | --- | --- | --- |
-| `WDG_` | 7 | `scripts/companion_watchdog.lua` | 150 |
+| `WDG_` | 8 | `scripts/companion_watchdog.lua` | 150 |
 | `SBG_` | 12 | `scripts/smart_battery_guard.lua` | 151 |
 
 `tools/validate_params.py` reads the names from the script source. A `WDG_`
@@ -93,18 +93,24 @@ flow driver lines, `FS_OPTIONS,24`, `BRD_SAFETY_DEFLT,1`, `PLND_ENABLED,0`.
 
 | File | Lines | Content |
 | --- | --- | --- |
-| `x500_v2_base.param` | 151 | Airframe, ports, RC, sensors, EKF, failsafes, scripting. Complete and safe without an overlay |
+| `x500_v2_base.param` | 152 | Airframe, ports, RC, sensors, EKF, failsafes, scripting. Complete and safe without an overlay |
 | `battery_zeee_4s_3300_lipo.param` | 13 | Capacity, voltage thresholds, reserves, guard chemistry (LiPo) |
 | `battery_auline_4s_4500_liion.param` | 13 | The same 13 names with Li-ion values |
-| `env_outdoor_dbrca.param` | 45 | GPS, geofence 60 m / 35 m, RTL failsafes, normal speed limits |
-| `env_indoor_cage.param` | 45 | No GPS, optical flow, altitude fence, LAND failsafes, low speed limits |
+| `env_outdoor_dbrca.param` | 46 | GPS, geofence 60 m / 35 m, RTL failsafes, normal speed limits |
+| `env_indoor_cage.param` | 46 | No GPS, optical flow, altitude fence, LAND failsafes and LAND on mode switch position 5, low speed limits |
 | `opendroneid_template.param` | 6 | CAN1 DroneCAN and `DID_*` |
 
 The two battery files set the same 13 names. The two environment files set
-the same 45 names. A change from one file to the other leaves no old value on
+the same 46 names. A change from one file to the other leaves no old value on
 the vehicle. `tests/test_profiles.py` checks this.
 
-A full profile has 165 parameters, or 171 with OpenDroneID.
+A full profile has 166 parameters, or 172 with OpenDroneID.
+
+`params/MANIFEST.sha256` holds the SHA-256 of each file (taken over LF line
+ends). `x500-preflight` compares the files it loads against it. Write it
+again with `python3 tools/profile_manifest.py --write` in the same commit as
+any change to a `.param` file. `tests/test_safety_regressions.py` fails if
+the manifest is out of date.
 
 ## 6. Values that you must confirm on the hardware
 

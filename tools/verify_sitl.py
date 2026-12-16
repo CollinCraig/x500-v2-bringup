@@ -823,14 +823,17 @@ def scenario_preflight(rec: Recorder) -> dict:
         spin(40.0, gcs, mtf)
         base_args = [
             "--connect", "tcp:127.0.0.1:5762", "--battery", "zeee", "--env", "outdoor", "--opendroneid",
-            "--extra-overlay", str(BENCH_OVERRIDES.relative_to(REPO_ROOT)), "--sitl",
+            "--extra-overlay", str(BENCH_OVERRIDES.relative_to(REPO_ROOT)), "--sitl", "--props-off",
         ]
         code, output, data = run_cli(rec, base_args, (gcs, mtf))
         rec.check(code == 0, f"preflight CLI exit code 0 (PASS) against live SITL, got {code}")
         rec.check(data is not None and data["verdict"] == "PASS", "JSON report verdict is PASS")
         if data:
             by_id = {c["id"]: c for c in data["checks"]}
-            for check_id in ("firmware", "params", "mtf_range", "mtf_flow", "rc_link", "rc_switches", "rc_loss", "ekf", "prearm", "fence", "failsafes", "battery"):
+            for check_id in (
+                "profile", "firmware", "params", "mtf_range", "mtf_flow", "rc_link", "rc_switches", "rc_loss", "ekf",
+                "prearm", "fence", "failsafes", "scripts", "battery", "params_final", "link",
+            ):
                 status = by_id.get(check_id, {}).get("status")
                 rec.check(status in ("PASS", "WARN"), f"check {check_id}: {status}")
             steps = by_id["rc_switches"]["data"]["steps"]
@@ -858,12 +861,21 @@ def scenario_preflight(rec: Recorder) -> dict:
         mtf.enabled = True
         gcs.rc_override_values = baseline_rc()
         spin(6.0, gcs, mtf)
-        non_interactive = [a for a in base_args if a != "--sitl"] + ["--non-interactive"]
+        non_interactive = [a for a in base_args if a not in ("--sitl", "--props-off")] + ["--non-interactive"]
         code, output, data = run_cli(rec, non_interactive, (gcs, mtf))
-        rec.check(code == 2, f"--non-interactive exit code 2 (INCOMPLETE: switch transitions not tested), got {code}")
         if data:
             by_id = {c["id"]: c for c in data["checks"]}
             rec.check(by_id["rc_switches"]["status"] == "SKIP", "switch transitions reported as NOT DONE in non-interactive mode")
+            rec.check(by_id["rc_loss"]["status"] == "SKIP", "RC loss test reported as NOT DONE in non-interactive mode")
+            # Outside --sitl, RC values that come only from RC overrides (channel
+            # count 0) FAIL the RC link check: a flight sign-off needs the receiver.
+            failed = sorted(c["id"] for c in data["checks"] if c["status"] == "FAIL")
+            rc_override_only = failed == ["rc_link"] and "not from the receiver" in json.dumps(by_id["rc_link"])
+            rec.check(
+                (code == 2 and not failed) or (code == 1 and rc_override_only),
+                f"--non-interactive exit code 2 (INCOMPLETE), or 1 with only the override-only RC link failing, got {code} {failed}",
+            )
+            rec.check(data["valid_for_flight_signoff"] is False, "non-interactive report is not a flight sign-off")
     finally:
         if mtf is not None:
             mtf.close()
