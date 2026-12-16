@@ -131,7 +131,10 @@ pre-arm checks), geofence, failsafes, Lua scripts (no fault message, both
 alive counters running, no NaN in any script value), battery voltage,
 parameters unchanged at the end of the run, the link still alive at the
 end, and the vehicle disarmed for the whole run (no armed heartbeat and no
-"Arming motors" notice at any time).
+"Arming motors" notice at any time, also one sent before the first
+heartbeat or split over MAVLink 2 STATUSTEXT chunks). A vehicle that
+reported ARMED is never asked to arm, never gets the emergency stop at RUN
+and never gets the transmitter-off test.
 
 The tool listens only to the autopilot it locked onto (system and component
 ID of the first autopilot heartbeat). Messages from other senders are
@@ -144,12 +147,16 @@ is never used.
 
 The end of the run is read before it is graded: the tool reads what is
 still on the way, asks for fresh status, reads every safety parameter
-again, reads what is queued once more, asks for a last status and waits for
-an autopilot heartbeat that arrives after it. The last request of the run
-reads one parameter that was not asked for by name before: a vehicle that
-is gone cannot answer it, whatever is still queued on the link. A parameter
-that changed during the run, even one that changed back inside one receive
-batch of the download, fails.
+again, reads what is queued once more and asks for a last status. The last
+request of the run is a MAVLink TIMESYNC challenge with a random nonce made
+after every other reading; ArduCopter echoes it, and an autopilot heartbeat
+must arrive after the echo. A vehicle that is gone cannot echo a nonce made
+after it went, whatever is still queued on the link. The RC loss test uses
+the same challenge after each prompt, so status frames queued before the
+transmitter went off are never the loss. A parameter that changed during
+the run, even one that changed back inside one receive batch of the
+download, fails. The JSON report is strict JSON: a NaN or infinite value is
+written as the string `"NaN"`, `"Infinity"` or `"-Infinity"`.
 
 On an unsigned MAVLink link the system and component IDs are the only
 sender identity, and any device on the link can forge them. The report
@@ -164,8 +171,8 @@ files, no extra overlay, no simulator (no `--sitl`, and no vehicle with
 `SIM_*` parameters). Otherwise the Markdown report starts with the reasons,
 and the JSON lists them in `signoff_blockers`.
 
-The tool only reads from the vehicle. It does not set parameters and it does
-not arm. The arm switch is tested with the Motor Emergency Stop on, so the
+The tool only reads from the vehicle (it also sends TIMESYNC requests, which
+ArduPilot only echoes). It does not set parameters and it does not arm. The arm switch is tested with the Motor Emergency Stop on, so the
 vehicle cannot arm during the test.
 
 | Exit code | Meaning |

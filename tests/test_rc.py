@@ -172,6 +172,12 @@ def test_simulator_baseline_is_safe(mapping):
     assert channels == {1: 1500, 2: 1500, 3: 1000, 4: 1500, 5: 1000, 7: 1000, 8: 1000, 6: 1165}
 
 
+def test_simulator_starts_with_the_emergency_stop_at_stop(mapping):
+    channels = rc.sitl_start_channels(mapping)
+    assert channels[mapping.estop_channels[0]] == 2000
+    assert channels[mapping.arm_channels[0]] == 1000
+
+
 # -- sampling and grading -----------------------------------------------------
 
 

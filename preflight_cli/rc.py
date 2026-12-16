@@ -134,7 +134,7 @@ class SwitchStep:
     restore: bool = False  # a step that only puts a switch back
     interlock: bool = False  # the Motor Emergency Stop ON step: it must pass before the arm switch is touched
     needs_interlock: bool = False  # the arm step: never run unless the interlock step passed
-    needs_disarmed: bool = False  # releases the emergency stop: never run unless fresh telemetry shows DISARMED and the arm switch at DISARM
+    needs_disarmed: bool = False  # moves the emergency stop to RUN: never run unless fresh telemetry shows DISARMED, never armed, and the arm switch at DISARM
 
     def target_pwm(self) -> int:
         if self.kind == "mode":
@@ -211,9 +211,10 @@ def build_switch_plan(mapping: RcMapping) -> list[SwitchStep]:
     is tested: ArduPilot refuses to arm while the motors are emergency
     stopped, so the arm switch is proven without arming. The arm step needs
     the interlock step: if the emergency stop is not proven ON, the arm
-    switch is never moved (the CLI aborts the arm test). The emergency stop
-    goes back to RUN only while fresh telemetry shows the vehicle disarmed
-    and the arm switch at DISARM: otherwise it stays at STOP."""
+    switch is never moved (the CLI aborts the arm test). Both steps that move
+    the emergency stop to RUN (the first one and the release after the arm
+    test) need fresh telemetry that shows the vehicle disarmed, never armed,
+    and the arm switch at DISARM: otherwise the stop stays at STOP."""
     if not mapping.ok:
         raise ValueError("RC mapping has problems: " + "; ".join(mapping.problems))
     arm = mapping.arm_channels[0]
@@ -222,7 +223,9 @@ def build_switch_plan(mapping: RcMapping) -> list[SwitchStep]:
     mode_ch = int(mapping.mode_channel)  # type: ignore[arg-type]
     steps = [
         SwitchStep("arm_low", arm, "aux", "low", f"Arm switch (CH{arm}) to DISARM"),
-        SwitchStep("estop_low", estop, "aux", "low", f"Motor Emergency Stop switch (CH{estop}) to RUN (off)"),
+        SwitchStep(
+            "estop_low", estop, "aux", "low", f"Motor Emergency Stop switch (CH{estop}) to RUN (off)", needs_disarmed=True,
+        ),
         SwitchStep("ekf_low", ekf, "aux", "low", f"EKF source switch (CH{ekf}) to position 1 (set 1)"),
     ]
     for position in range(1, 7):
@@ -274,6 +277,16 @@ def sitl_baseline_channels(mapping: RcMapping) -> dict[int, int]:
         channels[channel] = AUX_TARGET_PWM["low"]
     if mapping.mode_channel is not None:
         channels[mapping.mode_channel] = MODE_CENTRES[1]
+    return channels
+
+
+def sitl_start_channels(mapping: RcMapping) -> dict[int, int]:
+    """What the simulator transmitter sends before the switch test: the
+    baseline with the Motor Emergency Stop at STOP. Only the first RUN step,
+    after the CLI proved the vehicle disarmed, moves it to RUN."""
+    channels = sitl_baseline_channels(mapping)
+    for channel in mapping.estop_channels:
+        channels[channel] = AUX_TARGET_PWM["high"]
     return channels
 
 

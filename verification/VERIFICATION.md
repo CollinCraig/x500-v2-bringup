@@ -72,6 +72,42 @@ on `77b5fad` and passes after the fix. In short:
 The offline tests were run on this change. The SITL scenarios were not run
 again.
 
+Status on 2026-12-16, fourth change: a third blind review (GPT-6.3 Astra) of
+`3def3cf` found four P0 and three P1 gaps in the bench sign-off. All are
+fixed on branch `fix/mythos-bringup-safety`. The round 3 section of
+`tests/test_astra_regressions.py` reproduces each counterexample: it fails
+on `3def3cf` and passes after the fix. In short:
+
+- Before the ARM prompt the tool checks again, after the last frame read in
+  the STOP check, that no parameter changed since the download and that the
+  vehicle never reported ARMED. `RC7_OPTION,0` read during that check
+  aborts ARM.
+- Both prompts that move the emergency stop to RUN (the first one and the
+  release after the arm test) go through one gate: a fresh heartbeat and a
+  fresh RC frame, graded only after both arrived, must show the vehicle
+  disarmed, never armed in the run, and CH5 at DISARM. Otherwise the stop
+  stays at STOP and the switch test stops there.
+- The transmitter-off prompt is checked again after the queue was read: an
+  arm in that time stops the test before the prompt.
+- Frames that arrive before the first heartbeat are held and read once the
+  link locks onto the autopilot, so "Arming motors" sent before the first
+  heartbeat is kept. Chunked MAVLink 2 STATUSTEXT is joined before it is
+  matched: "Arming " + "motors" is an arming notice, even if the last chunk
+  never comes.
+- After each RC loss prompt the tool reads for 0.5 s and then until a
+  TIMESYNC challenge sent after the prompt is answered. Status frames
+  queued before the prompt are read, and ignored, before that answer.
+- The last request of the run is a TIMESYNC challenge with a random nonce
+  made after the parameter re-read. ArduCopter 4.7.2 echoes ts1
+  (`GCS_MAVLINK::handle_timesync`); queued SYS_STATUS, heartbeat or
+  PARAM_VALUE frames of a vehicle that is gone cannot. A heartbeat must
+  arrive after the echo.
+- The JSON report is strict JSON (`allow_nan=False`): NaN and infinite
+  values, such as `SBG_ALIVE` NaN, are written as strings.
+
+The offline tests were run on this change. The SITL scenarios were not run
+again.
+
 ## 1. Environment
 
 | Item | Value |

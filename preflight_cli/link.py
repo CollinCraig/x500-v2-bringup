@@ -3,18 +3,22 @@
 The preflight tool is a listener. Through this class it only ever sends:
 heartbeats, parameter read requests (the full list, the arm and stop
 switch functions before the arm step, and single names at the end of the
-run), message interval and message requests and the "run pre-arm checks"
-command. The one exception is --sitl mode: the
+run), message interval and message requests, the "run pre-arm checks"
+command and TIMESYNC requests (the challenge of `ping()`). The one exception
+is --sitl mode: the
 tool then also sends RC overrides, and the CLI refuses that mode unless the
 endpoint is a loopback one, the vehicle has SIM_* parameters and the
 operator confirmed that the propellers are off.
 
 Only the autopilot is listened to. The first HEARTBEAT from an autopilot
 (component 1, not a ground station, companion or other peripheral) locks
-the link onto that system and component ID. Every message from any other
+the link onto that system and component ID. What arrives before that
+heartbeat is held, and the frames of the sender that the link locks onto
+are read in arrival order before the heartbeat itself: an arming notice
+sent before the first heartbeat is not lost. Every message from any other
 sender (a companion computer, a second vehicle, another ground station) is
-dropped and counted in `foreign`; a second autopilot is also counted in
-`other_autopilots`.
+dropped and counted in `foreign` (before the lock: `dropped_before_lock`);
+a second autopilot is also counted in `other_autopilots`.
 
 Threat boundary: on an unsigned MAVLink link the system and component IDs
 of a frame are its only sender identity, and any device on the link can
@@ -30,7 +34,16 @@ authenticates the sender.
 Arming is tracked for the whole run: every autopilot heartbeat with the
 armed flag and every arming notice in a STATUSTEXT ("Arming motors") is kept
 in `armed_events`, whoever is listening at the time. A brief arm between
-two heartbeats shows only in the notice.
+two heartbeats shows only in the notice. A MAVLink 2 STATUSTEXT sent in
+chunks (same `id`, rising `chunk_seq`) is matched on the chunks joined so
+far, so "Arming " + "motors" in two chunks is an arming notice even if the
+last chunk never comes. A chunked text whose last chunk does not arrive
+within CHUNK_TIMEOUT_S is kept as it is.
+
+`ping()` is a challenge-response: a TIMESYNC request with a fresh random
+nonce in ts1, answered only by a TIMESYNC whose ts1 echoes it (ArduPilot
+GCS_MAVLINK::handle_timesync copies ts1 into its reply). A frame that was
+queued on the link before the nonce was made cannot carry it.
 
 Every stored message carries its receive time. `age()`, `fresh()` and
 `request_fresh()` let a check refuse a cached copy from a link that has gone
@@ -39,11 +52,13 @@ silent.
 
 from __future__ import annotations
 
+import heapq
 import math
 import os
 import re
+import secrets
 import time
-from collections import Counter
+from collections import Counter, deque
 from typing import Callable, Iterable
 
 # pymavlink speaks MAVLink 1 unless this is set before the first import.
@@ -59,6 +74,18 @@ MAX_MESSAGE_AGE_S = 2.0
 MAX_HEARTBEAT_AGE_S = 3.0
 # How long a check waits for a copy received after it asked for one.
 FRESH_TIMEOUT_S = 3.0
+
+# MAVLink STATUSTEXT text length. A chunk this long may be followed by more
+# chunks of the same id; a shorter one (a NUL in the field) is the last.
+STATUSTEXT_CHUNK_LEN = 50
+# A chunked STATUSTEXT whose last chunk has not come after this long is kept
+# as it is (it may have been lost, or the text was a multiple of 50 long).
+CHUNK_TIMEOUT_S = 2.0
+
+# Frames held before the first autopilot heartbeat: at most this many
+# STATUSTEXT and this many other frames (the oldest go first).
+PRELOCK_MAX_TEXTS = 1024
+PRELOCK_MAX_OTHER = 4096
 
 # HEARTBEAT types that are never the autopilot, even on component 1.
 NOT_AUTOPILOT_TYPES = {
@@ -173,6 +200,16 @@ class MavLink:
         self.statustexts: list[tuple[float, int, str]] = []
         self._chunks: dict[tuple[int, int, int], dict[int, str]] = {}
         self._chunk_severity: dict[tuple[int, int, int], int] = {}
+        self._chunk_started: dict[tuple[int, int, int], float] = {}
+        self._chunk_armed: set[tuple[int, int, int]] = set()  # chunked texts already recorded as arming notices
+        # frames before the first autopilot heartbeat: (arrival index, time, message)
+        self._prelock_texts: deque = deque()
+        self._prelock_other: deque = deque()
+        self._prelock_index = 0
+        # TIMESYNC challenge: every nonce sent, and the receive position of its echo
+        self._nonces_sent: set[int] = set()
+        self._nonce_replies: dict[int, int] = {}
+        self.timesync_unmatched = 0  # TIMESYNC replies that echo no nonce of this link
         self.last: dict[str, object] = {}
         self.last_time: dict[str, float] = {}
         # receive order of accepted messages: "arrived after the request" must not
@@ -190,7 +227,7 @@ class MavLink:
         self.autopilot: tuple[int, int] | None = None  # (system, component) the link is locked onto
         self.foreign: Counter = Counter()  # (system, component) -> messages dropped after the lock
         self.other_autopilots: Counter = Counter()  # (system, component) -> autopilot heartbeats from another sender
-        self.dropped_before_lock = 0
+        self.dropped_before_lock = 0  # frames of other senders that arrived before the lock, or held too long
         # sender checks of the locked autopilot (see the threat boundary above)
         self._ap_seq: int | None = None
         self.seq_rewinds = 0  # duplicate or older packet sequence numbers
@@ -249,22 +286,50 @@ class MavLink:
             values[channel - 1] = pwm
         self.conn.mav.rc_channels_override_send(self.target_system, self.target_component, *values)
 
-    def _accept(self, msg) -> bool:
-        """True for a message of the autopilot that the link is locked onto."""
+    def _hold_before_lock(self, now: float, msg) -> None:
+        """Keep a frame that arrived before the first autopilot heartbeat."""
+        held = self._prelock_texts if msg.get_type() == "STATUSTEXT" else self._prelock_other
+        limit = PRELOCK_MAX_TEXTS if held is self._prelock_texts else PRELOCK_MAX_OTHER
+        if len(held) >= limit:
+            held.popleft()
+            self.dropped_before_lock += 1
+        self._prelock_index += 1
+        held.append((self._prelock_index, now, msg))
+
+    def _lock(self, msg) -> None:
+        """Lock onto the autopilot of this heartbeat, then read the frames
+        that it sent before the heartbeat, in arrival order. Frames of every
+        other sender are dropped."""
         source = (msg.get_srcSystem(), msg.get_srcComponent())
+        self.autopilot = source
+        self.target_system, self.target_component = source
+        held = list(heapq.merge(self._prelock_texts, self._prelock_other, key=lambda item: item[0]))
+        self._prelock_texts.clear()
+        self._prelock_other.clear()
+        for _, then, earlier in held:
+            if (earlier.get_srcSystem(), earlier.get_srcComponent()) == source:
+                self._process(earlier, earlier.get_type(), then)
+            else:
+                self.dropped_before_lock += 1
+
+    def _handle(self, msg) -> None:
+        mtype = msg.get_type()
+        if mtype == "BAD_DATA":
+            return
+        now = time.time()
         if self.autopilot is None:
             if not is_autopilot_heartbeat(msg):
-                self.dropped_before_lock += 1
-                return False
-            self.autopilot = source
-            self.target_system, self.target_component = source
-            return True
-        if source != self.autopilot:
-            self.foreign[source] += 1
-            if is_autopilot_heartbeat(msg):
-                self.other_autopilots[source] += 1
-            return False
-        return True
+                self._hold_before_lock(now, msg)
+                return
+            self._lock(msg)
+        else:
+            source = (msg.get_srcSystem(), msg.get_srcComponent())
+            if source != self.autopilot:
+                self.foreign[source] += 1
+                if is_autopilot_heartbeat(msg):
+                    self.other_autopilots[source] += 1
+                return
+        self._process(msg, mtype, now)
 
     def _sender_checks(self, msg, mtype: str) -> None:
         """Sequence, time stamp and signature of a frame of the locked autopilot."""
@@ -322,13 +387,8 @@ class MavLink:
             "other_autopilots": {f"{s}/{c}": n for (s, c), n in sorted(self.other_autopilots.items())},
         }
 
-    def _handle(self, msg) -> None:
-        mtype = msg.get_type()
-        if mtype == "BAD_DATA":
-            return
-        if not self._accept(msg):
-            return
-        now = time.time()
+    def _process(self, msg, mtype: str, now: float) -> None:
+        """Record one frame of the locked autopilot that arrived at `now`."""
         self._sender_checks(msg, mtype)
         self.rx_seq += 1
         self.last[mtype] = msg
@@ -336,22 +396,13 @@ class MavLink:
         self.last_seq[mtype] = self.rx_seq
         self.counts[mtype] = self.counts.get(mtype, 0) + 1
         if mtype == "STATUSTEXT":
-            text = msg.text.rstrip("\x00")
-            if arming_notice(text):
-                self.armed_events.append((self.rx_seq, now, self.phase, f"STATUSTEXT {text!r}"))
-            msg_id = getattr(msg, "id", 0)
-            if msg_id:
-                key = (msg.get_srcSystem(), msg.get_srcComponent(), msg_id)
-                parts = self._chunks.setdefault(key, {})
-                parts[getattr(msg, "chunk_seq", 0)] = text
-                self._chunk_severity.setdefault(key, msg.severity)
-                if len(text) < 50:
-                    full = "".join(parts[i] for i in sorted(parts))
-                    del self._chunks[key]
-                    self._chunk_severity.pop(key, None)
-                    self.statustexts.append((now, msg.severity, full))
-            else:
-                self.statustexts.append((now, msg.severity, text))
+            self._statustext(msg, now)
+        elif mtype == "TIMESYNC":
+            if msg.tc1 != 0:  # a reply; tc1 0 is a request from the autopilot to us
+                if msg.ts1 in self._nonces_sent:
+                    self._nonce_replies.setdefault(msg.ts1, self.rx_seq)
+                else:
+                    self.timesync_unmatched += 1
         elif mtype == "PARAM_VALUE":
             self.params[msg.param_id] = msg.param_value
             self.param_count = msg.param_count
@@ -399,6 +450,55 @@ class MavLink:
         for listener in self.listeners:
             listener(msg)
 
+    def _arming_text(self, now: float, text: str) -> None:
+        self.armed_events.append((self.rx_seq, now, self.phase, f"STATUSTEXT {text!r}"))
+
+    def _statustext(self, msg, now: float) -> None:
+        """A STATUSTEXT: whole, or one chunk of a MAVLink 2 chunked text. An
+        arming notice is looked for in the chunks joined so far, every time a
+        chunk arrives, so a notice split over two chunks is found even if
+        the last chunk never comes."""
+        text = msg.text.rstrip("\x00")
+        msg_id = getattr(msg, "id", 0) or 0
+        if not msg_id:
+            if arming_notice(text):
+                self._arming_text(now, text)
+            self.statustexts.append((now, msg.severity, text))
+            return
+        key = (msg.get_srcSystem(), msg.get_srcComponent(), msg_id)
+        chunk_seq = getattr(msg, "chunk_seq", 0) or 0
+        if key in self._chunks and chunk_seq in self._chunks[key]:
+            self._finish_chunks(key, now)  # the id is used again: the old text never finished
+        if key not in self._chunks:
+            self._chunks[key] = {}
+            self._chunk_severity[key] = msg.severity
+            self._chunk_started[key] = now
+        parts = self._chunks[key]
+        parts[chunk_seq] = text
+        joined = "".join(parts[i] for i in sorted(parts))
+        if key not in self._chunk_armed and arming_notice(joined):
+            self._chunk_armed.add(key)
+            self._arming_text(now, joined)
+        if len(text) < STATUSTEXT_CHUNK_LEN:
+            self._finish_chunks(key, now)
+
+    def _finish_chunks(self, key: tuple[int, int, int], now: float) -> None:
+        parts = self._chunks.pop(key)
+        severity = self._chunk_severity.pop(key, 6)
+        self._chunk_started.pop(key, None)
+        full = "".join(parts[i] for i in sorted(parts))
+        if key not in self._chunk_armed and arming_notice(full):
+            self._arming_text(now, full)
+        self._chunk_armed.discard(key)
+        self.statustexts.append((now, severity, full))
+
+    def _flush_stale_chunks(self) -> None:
+        """Chunked texts whose last chunk did not come within CHUNK_TIMEOUT_S
+        are kept as they are."""
+        now = time.time()
+        for key in [k for k, started in self._chunk_started.items() if now - started > CHUNK_TIMEOUT_S]:
+            self._finish_chunks(key, now)
+
     def pump(self, duration: float = 0.0) -> None:
         """Read everything available for at least `duration` seconds and keep
         the heartbeat (and, in a simulator, the RC override) going."""
@@ -415,6 +515,8 @@ class MavLink:
             while msg is not None:
                 self._handle(msg)
                 msg = self.conn.recv_match(blocking=False)
+            if self._chunk_started:
+                self._flush_stale_chunks()
             if time.time() >= end:
                 return
 
@@ -597,6 +699,41 @@ class MavLink:
         self.conn.mav.command_long_send(
             self.target_system, self.target_component, MAV.MAV_CMD_REQUEST_MESSAGE, 0, msg_id, 0, 0, 0, 0, 0, 0
         )
+
+    def _new_nonce(self) -> int:
+        """A random non-zero int64 that this link never sent before."""
+        while True:
+            nonce = secrets.randbits(62) + 1
+            if nonce not in self._nonces_sent:
+                self._nonces_sent.add(nonce)
+                return nonce
+
+    def ping(self, timeout: float = FRESH_TIMEOUT_S, attempts: int = 3) -> int | None:
+        """Challenge-response proof that the autopilot is there now. Sends a
+        TIMESYNC request (tc1 0) with a nonce made in this call in ts1, up to
+        `attempts` times with a new nonce each time (ArduPilot drops a request
+        when its send buffer is full), and waits for a TIMESYNC reply of the
+        locked autopilot that echoes one of them. Returns the receive position
+        of the reply, or None. No frame queued before this call can be it."""
+        nonces: list[int] = []
+        deadline = time.time() + timeout
+        per_attempt = timeout / max(1, attempts)
+
+        def answered() -> int | None:
+            seqs = [self._nonce_replies[n] for n in nonces if n in self._nonce_replies]
+            return min(seqs) if seqs else None
+
+        while time.time() < deadline:
+            nonce = self._new_nonce()
+            nonces.append(nonce)
+            self.conn.mav.timesync_send(0, nonce)
+            attempt_deadline = min(deadline, time.time() + per_attempt)
+            while time.time() < attempt_deadline:
+                self.pump(0.02)
+                seq = answered()
+                if seq is not None:
+                    return seq
+        return None
 
     def request_interval(self, msg_id: int, hz: float) -> None:
         interval_us = -1 if hz <= 0 else int(1e6 / hz)

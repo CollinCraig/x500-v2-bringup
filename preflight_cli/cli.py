@@ -13,7 +13,10 @@ A report is a flight sign-off only if `valid_for_flight_signoff` is true: verdic
 PASS, every required check present and passed, an interactive run, the
 canonical profile files of params/, no extra overlay, no simulator and no
 SIM_* parameter on the vehicle. A vehicle that reported ARMED at any time of
-the run (heartbeat or arming notice) fails the `disarmed` check.
+the run (heartbeat or arming notice, also one sent before its first
+heartbeat or split over STATUSTEXT chunks) fails the `disarmed` check, and
+the tool then never asks for the emergency stop at RUN, the arm switch at
+ARM or the transmitter OFF.
 """
 
 from __future__ import annotations
@@ -30,8 +33,7 @@ from . import __version__, checks, rc
 from .checks import FAIL, PASS, SKIP, WARN, CheckResult
 from .integrity import SAFETY_RULES, check_profile_integrity, profile_overrides
 from .link import (
-    FRESH_TIMEOUT_S, MAV, MAX_HEARTBEAT_AGE_S, LinkError, LinkTimeout, MavLink, arming_notice, is_autopilot_heartbeat,
-    is_loopback,
+    FRESH_TIMEOUT_S, MAV, MAX_HEARTBEAT_AGE_S, LinkError, LinkTimeout, MavLink, is_autopilot_heartbeat, is_loopback,
 )
 from .params import ParamDiff, as_int, default_metadata_path, diff_profile, script_params_from_dir
 from .profiles import BATTERY_FILES, ENV_FILES, Profile, load_profile
@@ -75,13 +77,17 @@ ARM_CHECK_TIMEOUT_S = 4.0
 MODE_CHECK_TIMEOUT_S = 3.0
 
 # Fresh proof that the vehicle is disarmed with the arm switch at DISARM,
-# before the emergency stop goes back to RUN and before the RC loss test: an
-# autopilot heartbeat and an RC_CHANNELS frame that arrive after the request.
+# before every prompt that moves the emergency stop to RUN and before the RC
+# loss test: an autopilot heartbeat and an RC_CHANNELS frame that arrive
+# after the request, graded only after both waits.
 DISARMED_HEARTBEAT_TIMEOUT_S = MAX_HEARTBEAT_AGE_S + 1.0
 
 # RC loss: read what is queued for this long before the OFF prompt (it is
-# ignored), and need this many SYS_STATUS in a row without RC health after
-# the prompt. One stale frame from before the prompt is never the loss.
+# ignored, but an armed heartbeat in it stops the test before the prompt).
+# After each prompt, read for this long again and then until a TIMESYNC
+# challenge sent after the prompt is answered: on a first-in first-out link
+# every frame queued before the prompt is read, and ignored, before that
+# answer. Then this many SYS_STATUS in a row without RC health are the loss.
 RC_LOSS_DRAIN_S = 0.5
 RC_LOSS_CONFIRM = 2
 
@@ -99,10 +105,10 @@ FINAL_REREAD_EXTRA = (
     "GPS1_TYPE", "RNGFND1_MAX", "RTL_ALT_M", "RSSI_TYPE", "RC_OPTIONS", "RC_PROTOCOLS", "BATT_MONITOR",
     "SERIAL5_PROTOCOL", "FS_EKF_THRESH",
 )
-# The very last request of the run: one parameter that was not asked for by
-# name before. Its answer can only come from an autopilot that is still there
-# after every other reading; a frame queued on the link cannot be it.
-FINAL_CHALLENGE_PREFERRED = ("SYSID_THISMAV",)
+# The last request of the run is a TIMESYNC challenge (MavLink.ping): a
+# random nonce made after every other reading, which only an autopilot that
+# is still there can echo. A PARAM_VALUE, SYS_STATUS or heartbeat queued on
+# the link before a disconnect cannot carry it.
 
 
 class Ui:
@@ -375,12 +381,37 @@ def param_mutations(link: MavLink, baseline: Mapping[str, float]) -> list[str]:
     return list(found)
 
 
-def arm_gate_problems(link: MavLink, mapping: rc.RcMapping, baseline: Mapping[str, float] | None, since_seq: int) -> list[str]:
-    """What must hold right before the arm switch moves, besides the stop
-    channel reading STOP: the arm and stop functions read back from the
-    autopilot as checked, no parameter changed since the download (a
-    PARAM_VALUE broadcast during the stop step can remove the interlock), and
-    the vehicle never reported ARMED during the switch test."""
+def changed_params_problem(link: MavLink, baseline: Mapping[str, float] | None) -> list[str]:
+    """A problem line if any PARAM_VALUE read so far showed a parameter with
+    a value other than the downloaded one. No read."""
+    if baseline is None:
+        return []
+    changed = param_mutations(link, baseline)
+    if not changed:
+        return []
+    return [
+        f"{len(changed)} parameter(s) changed since the download ({', '.join(changed[:6])}"
+        + (" ..." if len(changed) > 6 else "") + "): the switch functions are no longer the ones checked"
+    ]
+
+
+def armed_problem(link: MavLink) -> list[str]:
+    """A problem line if the vehicle is armed now or reported ARMED at any
+    time of the run so far (heartbeat or arming notice). No read."""
+    if link.armed():
+        return ["the vehicle is ARMED"]
+    if link.armed_events:
+        seen = ", ".join(dict.fromkeys(f"{phase or 'start'}: {what}" for (_, _, phase, what) in link.armed_events[:3]))
+        return [f"the vehicle reported ARMED earlier in the run ({seen})"]
+    return []
+
+
+def arm_gate_problems(link: MavLink, mapping: rc.RcMapping, baseline: Mapping[str, float] | None) -> list[str]:
+    """What must hold before the arm step, besides the stop channel reading
+    STOP: the arm and stop functions read back from the autopilot as checked,
+    no parameter changed since the download (a PARAM_VALUE broadcast during
+    the stop step can remove the interlock), and the vehicle never reported
+    ARMED. arm_prompt_blockers() checks again after the last read."""
     problems: list[str] = []
     wanted = {
         f"RC{mapping.arm_channels[0]}_OPTION": rc.AUX_ARM_DISARM,
@@ -393,41 +424,66 @@ def arm_gate_problems(link: MavLink, mapping: rc.RcMapping, baseline: Mapping[st
             problems.append(f"{name} was not read back from the autopilot")
         elif as_int(value) != option:
             problems.append(f"{name} reads {value:g} on the autopilot, not {option}")
-    if baseline is not None:
-        changed = param_mutations(link, baseline)
-        if changed:
-            problems.append(
-                f"{len(changed)} parameter(s) changed since the download ({', '.join(changed[:6])}"
-                + (" ..." if len(changed) > 6 else "") + "): the switch functions are no longer the ones checked"
-            )
-    if link.armed_since(since_seq) or link.armed():
-        problems.append("the vehicle reported ARMED earlier in the switch test")
+    problems += changed_params_problem(link, baseline)
+    if armed_problem(link):
+        problems.append("the vehicle reported ARMED earlier in the run")
+    return problems
+
+
+def arm_prompt_blockers(link: MavLink, stop_channel: int, baseline: Mapping[str, float] | None) -> list[str]:
+    """Checked after interlock_on() and right before the ARM prompt (or the
+    ARM override), with no read in between: every frame read so far, the ones
+    read inside interlock_on() included. No parameter changed since the
+    download, the vehicle never reported ARMED, and the newest RC_CHANNELS
+    frame still shows the stop channel at STOP."""
+    problems = changed_params_problem(link, baseline) + armed_problem(link)
+    if not link.alive() or rc.aux_position(channel_pwm(link, stop_channel)) != "high":
+        problems.append("the Motor Emergency Stop no longer reads STOP")
+    return problems
+
+
+def release_blockers(link: MavLink, arm_channel: int | None, since: int | None = None) -> list[str]:
+    """What forbids a prompt that releases the motors (the emergency stop to
+    RUN, the transmitter OFF), from the frames already read. No read.
+
+    The vehicle must be disarmed now and must never have reported ARMED in
+    the run, and the arm switch (arm_channel) must read DISARM. since: the
+    heartbeat and the RC_CHANNELS frame must have arrived after this receive
+    position; None: they must be fresh (MAX_MESSAGE_AGE_S)."""
+    problems: list[str] = []
+    if since is None:
+        heartbeat_ok = link.alive()
+        rc_msg = link.fresh("RC_CHANNELS")
+    else:
+        heartbeat_ok = link.last_seq.get("AP_HEARTBEAT", 0) > since and link.alive()
+        rc_msg = link.last.get("RC_CHANNELS") if link.last_seq.get("RC_CHANNELS", 0) > since else None
+    if not heartbeat_ok:
+        problems.append(
+            f"no autopilot heartbeat within {DISARMED_HEARTBEAT_TIMEOUT_S:g} s: the armed state is not proven"
+        )
+    problems += armed_problem(link)
+    if arm_channel is not None:
+        pwm = None if rc_msg is None else getattr(rc_msg, f"chan{arm_channel}_raw")
+        if rc.aux_position(pwm) != "low":
+            seen = "no fresh RC_CHANNELS" if pwm is None else f"{pwm} us"
+            problems.append(f"the arm switch (CH{arm_channel}) is not at DISARM ({seen})")
     return problems
 
 
 def disarmed_problems(link: MavLink, arm_channel: int) -> list[str]:
-    """Fresh proof that the vehicle is disarmed and the arm switch is at
-    DISARM: an autopilot heartbeat and an RC_CHANNELS frame that both arrived
-    after this call, no armed heartbeat or arming notice since, and the arm
-    channel low. Empty when proven."""
+    """The one safety gate before every prompt that moves the emergency stop
+    to RUN (the first one and the release after the arm test) and before the
+    RC loss test. Waits for an autopilot heartbeat and an RC_CHANNELS frame
+    that both arrive after this call, then grades everything read up to the
+    end of both waits (release_blockers): an arm during the RC wait is seen.
+    Empty when the vehicle is proven disarmed with the arm switch at DISARM."""
     since = link.rx_seq
-    problems: list[str] = []
-    if not link.heartbeat_after(since, DISARMED_HEARTBEAT_TIMEOUT_S):
-        problems.append(
-            f"no autopilot heartbeat within {DISARMED_HEARTBEAT_TIMEOUT_S:g} s: the armed state is not proven"
-        )
-    elif link.armed() or link.armed_since(since):
-        problems.append("the vehicle is ARMED")
-    pwm = None
+    link.heartbeat_after(since, DISARMED_HEARTBEAT_TIMEOUT_S)
     try:
         link.wait(lambda: link.last_seq.get("RC_CHANNELS", 0) > since, FRESH_TIMEOUT_S, "fresh RC_CHANNELS")
-        pwm = channel_pwm(link, arm_channel)
     except LinkTimeout:
         pass
-    if rc.aux_position(pwm) != "low":
-        seen = "no fresh RC_CHANNELS" if pwm is None else f"{pwm} us"
-        problems.append(f"the arm switch (CH{arm_channel}) is not at DISARM ({seen})")
-    return problems
+    return release_blockers(link, arm_channel, since)
 
 
 def interlock_on(link: MavLink, channel: int, timeout: float = 1.0) -> bool:
@@ -456,44 +512,54 @@ def run_switch_steps(
     The arm step runs only after the Motor Emergency Stop step passed, only
     while the stop channel still reads STOP, only while the arm and stop
     functions read back as checked, and only if no parameter changed since
-    the download and the vehicle never reported ARMED. Otherwise the arm
-    switch is never moved (no prompt, no override): the arm test is aborted
-    and only the steps that put switches back run. The emergency stop goes
-    back to RUN only while fresh telemetry shows the vehicle disarmed and the
-    arm switch at DISARM; otherwise it stays at STOP. An armed heartbeat or
-    an arming notice at any time of the switch test fails it."""
+    the download and the vehicle never reported ARMED; all of it is checked
+    again after the last read before the prompt (arm_prompt_blockers).
+    Otherwise the arm switch is never moved (no prompt, no override): the arm
+    test is aborted and only the steps that put switches back run.
+
+    Every step that moves the emergency stop to RUN (the first one and the
+    release after the arm test) runs only after disarmed_problems() proved
+    the vehicle disarmed, never armed in the run, with the arm switch at
+    DISARM. Otherwise the stop stays at STOP and the switch test stops there:
+    no later step is run. An armed heartbeat or an arming notice at any time
+    of the switch test fails it."""
     plan = rc.build_switch_plan(mapping)
     results: list[rc.StepResult] = []
     interlock_passed = False
     interlock_channel: int | None = None
     stop_held = False
+    halted: str | None = None  # the switch test stopped: why
     armed_during: list[str] = []
-    current = {"key": ""}
-    switch_seq = link.rx_seq
+    current = {"key": "", "armed_events": len(link.armed_events)}
 
-    def watch_armed(msg) -> None:
-        mtype = msg.get_type()
-        if (
-            mtype == "HEARTBEAT" and is_autopilot_heartbeat(msg)
-            and msg.base_mode & MAV.MAV_MODE_FLAG_SAFETY_ARMED
-        ) or (mtype == "STATUSTEXT" and arming_notice(msg.text)):
+    def watch_armed(_msg) -> None:
+        # the link records armed heartbeats and arming notices (chunked texts
+        # joined) before it calls the listeners
+        if len(link.armed_events) > current["armed_events"]:
+            current["armed_events"] = len(link.armed_events)
             armed_during.append(current["key"])
 
     link.listeners.append(watch_armed)
     try:
         if mode == "sitl":
-            link.rc_override_values = rc.sitl_baseline_channels(mapping)
+            link.rc_override_values = rc.sitl_start_channels(mapping)  # the stop at STOP until the RUN gate
             link.pump(1.0)
         for step in plan:
             current["key"] = step.key
             link.phase = f"rc_switches ({step.key})"
+            if halted is not None:
+                results.append(rc.StepResult(step, FAIL, None, f"not run: the switch test stopped ({halted})", ran=False))
+                continue
             if step.needs_interlock:
                 if not interlock_passed or interlock_channel is None:
                     problems = ["the Motor Emergency Stop was not proven ON"]
                 else:
-                    problems = arm_gate_problems(link, mapping, baseline, switch_seq)
+                    problems = arm_gate_problems(link, mapping, baseline)
                     if not problems and not interlock_on(link, interlock_channel):
                         problems = ["the Motor Emergency Stop no longer reads STOP"]
+                    if not problems:
+                        # interlock_on() read more frames: grade them, then prompt with no read in between
+                        problems = arm_prompt_blockers(link, interlock_channel, baseline)
                 if problems:
                     reason = "; ".join(problems)
                     results.append(rc.StepResult(
@@ -510,15 +576,23 @@ def run_switch_steps(
                 if problems:
                     stop_held = True
                     reason = "; ".join(problems)
+                    halted = f"{step.key} not run: {reason}"
                     results.append(rc.StepResult(
                         step, FAIL, None,
-                        f"not run: {reason}. The Motor Emergency Stop stays at STOP",
+                        f"not run: {reason}. The Motor Emergency Stop stays at STOP and the switch test stops here",
                         ran=False,
                     ))
-                    if mode == "interactive":
+                    if mode == "sitl":
+                        link.rc_override_values[step.channel] = rc.AUX_TARGET_PWM["high"]  # type: ignore[index]
+                    elif step.restore:
                         ui.say(
                             f"     ABORT: {reason}. Leave the Motor Emergency Stop at STOP. Disarm the vehicle and put "
                             "the arm switch at DISARM before you release it"
+                        )
+                    else:
+                        ui.say(
+                            f"     ABORT: {reason}. Put the Motor Emergency Stop at STOP now and leave it there. Disarm "
+                            "the vehicle and put the arm switch at DISARM. The switch test is stopped"
                         )
                     continue
             text_index = len(link.statustexts)
@@ -592,17 +666,29 @@ def run_switch_steps(
     return results
 
 
+def prompt_fence(link: MavLink) -> bool:
+    """After a prompt of the RC loss test: read for RC_LOSS_DRAIN_S, then
+    until a TIMESYNC challenge sent now is answered. On a first-in first-out
+    link every frame queued before the prompt has been read when the answer
+    arrives. False if the autopilot did not answer."""
+    link.pump(RC_LOSS_DRAIN_S)
+    return link.ping() is not None
+
+
 def step_rc_loss(link: MavLink, mode: str, ui: Ui, timeout: float, arm_channel: int | None = None) -> CheckResult:
     """Transmitter off: the autopilot must see the RC link go away, and come
     back. A CRSF receiver stops sending channel frames when the link is lost.
     A receiver that holds the last values hides the loss from the autopilot.
 
-    Runs only on a vehicle that fresh telemetry shows disarmed with the arm
-    switch (arm_channel) at DISARM. What is queued before the OFF prompt is
-    read first and ignored; the receive position is taken after the prompt,
-    and the loss needs RC_LOSS_CONFIRM SYS_STATUS in a row without RC health
-    after it, so one stale frame (queued, or still in the radio) is never the
-    loss. On a real vehicle the return must also come from the receiver: an
+    Runs only on a vehicle that fresh telemetry shows disarmed, never armed
+    in the run, with the arm switch (arm_channel) at DISARM: checked before
+    the test (disarmed_problems) and again right before the OFF prompt, after
+    the queue was read (release_blockers). After each prompt the tool reads
+    for RC_LOSS_DRAIN_S and then until a TIMESYNC challenge sent after the
+    prompt is answered (prompt_fence); everything read up to that answer,
+    frames queued before the prompt included, is ignored. The loss needs
+    RC_LOSS_CONFIRM SYS_STATUS in a row without RC health after that point.
+    On a real vehicle the return must also come from the receiver: an
     RC_CHANNELS frame with 8 or more channels and a receiver signal report
     (RC overrides carry neither). An armed heartbeat or arming notice during
     the test fails it."""
@@ -640,31 +726,46 @@ def step_rc_loss(link: MavLink, mode: str, ui: Ui, timeout: float, arm_channel: 
     saved = link.rc_override_values
     start_seq = link.rx_seq
     link.phase = "rc_loss"
+    fenced = {"off": False, "on": False}
     link.listeners.append(listener)
     try:
         link.pump(RC_LOSS_DRAIN_S)  # what is queued from before the OFF prompt is read here and ignored
+        problems = release_blockers(link, arm_channel)  # no read between this and the OFF prompt
+        if problems:
+            if mode == "interactive":
+                ui.say("     ABORT: " + "; ".join(problems) + ". The transmitter-off test is not run")
+            return CheckResult(
+                "rc_loss", title, FAIL,
+                "not run: the vehicle is not proven disarmed with the arm switch at DISARM right before the OFF prompt",
+                problems + ["the transmitter-off test runs only on a disarmed vehicle"],
+            )
         if mode == "interactive":
             ui.say("  -> Switch the transmitter OFF")
         else:
             link.rc_override_values = None
+        fenced["off"] = prompt_fence(link)
         seen["watermark"] = link.rx_seq
         seen["phase"] = "off"
-        try:
-            link.wait(lambda: seen["lost"], wait_s, "RC loss")
-        except LinkTimeout:
-            pass
+        if fenced["off"]:
+            try:
+                link.wait(lambda: seen["lost"], wait_s, "RC loss")
+            except LinkTimeout:
+                pass
         lost = seen["lost"]
         if mode == "interactive":
             ui.say("     " + ("RC loss seen" if lost else "RC loss NOT seen"))
             ui.say("  -> Switch the transmitter ON")
         else:
             link.rc_override_values = saved
+        seen["phase"] = ""
+        fenced["on"] = prompt_fence(link)
         seen["watermark"] = link.rx_seq
         seen["phase"] = "on"
-        try:
-            link.wait(lambda: seen["back"] and (seen["receiver"] or not need_receiver), wait_s, "RC back")
-        except LinkTimeout:
-            pass
+        if fenced["on"]:
+            try:
+                link.wait(lambda: seen["back"] and (seen["receiver"] or not need_receiver), wait_s, "RC back")
+            except LinkTimeout:
+                pass
     finally:
         link.listeners.remove(listener)
     armed = link.armed_since(start_seq)
@@ -672,6 +773,16 @@ def step_rc_loss(link: MavLink, mode: str, ui: Ui, timeout: float, arm_channel: 
         return CheckResult(
             "rc_loss", title, FAIL, "the vehicle reported ARMED during the transmitter-off test",
             [what for (_, _, _, what) in armed[:5]] + ["disarm now; the test never arms the vehicle"],
+        )
+    unfenced = [phase.upper() for phase in ("off", "on") if not fenced[phase]]
+    if unfenced:
+        return CheckResult(
+            "rc_loss", title, FAIL, "RC loss not proven: the autopilot did not answer after the "
+            + " and ".join(unfenced) + " prompt",
+            [
+                f"no TIMESYNC answer within {FRESH_TIMEOUT_S:g} s of a challenge sent after the prompt: frames queued "
+                "before the prompt cannot be told apart from evidence produced after it",
+            ],
         )
     if not lost:
         return CheckResult(
@@ -703,7 +814,7 @@ def step_rc(link: MavLink, vehicle_params: dict, mode: str, ui: Ui, args) -> lis
         return CheckResult("rc_loss", RC_LOSS_TITLE, SKIP, f"not run: {reason}")
 
     if mode == "sitl":
-        link.rc_override_values = rc.sitl_baseline_channels(mapping) if mapping.ok else {1: 1500, 2: 1500, 3: 1000, 4: 1500}
+        link.rc_override_values = rc.sitl_start_channels(mapping) if mapping.ok else {1: 1500, 2: 1500, 3: 1000, 4: 1500}
     override = mode == "sitl"
 
     def have_input() -> bool:
@@ -875,17 +986,17 @@ class FinalEvidence:
     reread: dict[str, float] = field(default_factory=dict)  # answers to PARAM_REQUEST_READ sent after the drain
     status_watermark: int | None = None  # receive position after the second drain, when the last SYS_STATUS was asked for
     final_status_seq: int | None = None  # receive position of the SYS_STATUS that answered the last request
-    heartbeat_after: bool = False  # an autopilot heartbeat arrived after the last reading
-    challenge_wanted: list[str] = field(default_factory=list)  # the very last request of the run
-    challenge: dict[str, float] = field(default_factory=dict)  # its answers
+    challenge_sent: bool = False  # the TIMESYNC challenge (a nonce made after every other reading) was sent
+    challenge_seq: int | None = None  # receive position of the TIMESYNC that echoed the nonce
+    heartbeat_after: bool = False  # an autopilot heartbeat arrived after the challenge answer (after the last reading)
 
     @property
     def reread_missing(self) -> list[str]:
         return [name for name in self.reread_wanted if name not in self.reread]
 
     @property
-    def challenge_missing(self) -> list[str]:
-        return [name for name in self.challenge_wanted if name not in self.challenge]
+    def challenge_answered(self) -> bool:
+        return self.challenge_seq is not None
 
 
 def final_reread_names(vehicle_params: dict, script_names: Sequence[str]) -> list[str]:
@@ -894,32 +1005,19 @@ def final_reread_names(vehicle_params: dict, script_names: Sequence[str]) -> lis
     return sorted(name for name in names if name in vehicle_params)
 
 
-def final_challenge_names(vehicle_params: Mapping[str, float], reread_names: Sequence[str]) -> list[str]:
-    """One parameter of the downloaded table that the run does not ask for
-    by name before the very end (not in the re-read)."""
-    reread = set(reread_names)
-    for name in (*FINAL_CHALLENGE_PREFERRED, *sorted(vehicle_params)):
-        if name in vehicle_params and name not in reread:
-            return [name]
-    return []
-
-
-def collect_final_evidence(
-    link: MavLink, reread_names: Sequence[str], challenge_names: Sequence[str] = (),
-) -> FinalEvidence:
+def collect_final_evidence(link: MavLink, reread_names: Sequence[str]) -> FinalEvidence:
     """1. Drain: read what is still queued or on the way (a late script fault,
     a sagging pack, a parameter change). 2. Ask for fresh FENCE_STATUS and
-    SYS_STATUS. 3. Read every safety setting again: the answers can only come
-    from an autopilot that is still there. 4. Drain again, so that SYS_STATUS
-    and heartbeats queued before the vehicle answered (a radio buffer) are
-    read, then ask for a last SYS_STATUS: only one that arrives after that
-    point counts. 5. Wait for a heartbeat after it. 6. Last of all, ask for a
-    parameter that was not asked for by name before (challenge_names): a
-    vehicle that is gone cannot answer it, whatever is still queued."""
+    SYS_STATUS. 3. Read every safety setting again. 4. Drain again, so that
+    SYS_STATUS and heartbeats queued before the vehicle answered (a radio
+    buffer) are read, then ask for a last SYS_STATUS: only one that arrives
+    after that point counts. 5. Send the TIMESYNC challenge: a random nonce
+    made now, after every other reading, that only an autopilot that is
+    still there can echo. A PARAM_VALUE, SYS_STATUS or heartbeat queued on
+    the link before a disconnect cannot carry it. 6. Wait for a heartbeat
+    after the answer: on a first-in first-out link it was sent after it."""
     link.phase = "final"
-    evidence = FinalEvidence(
-        drain_seq=link.rx_seq, reread_wanted=list(reread_names), challenge_wanted=list(challenge_names),
-    )
+    evidence = FinalEvidence(drain_seq=link.rx_seq, reread_wanted=list(reread_names))
     link.pump(FINAL_DRAIN_S)
     if not link.alive():
         return evidence  # silent link: nothing below can be answered
@@ -934,9 +1032,10 @@ def collect_final_evidence(
         seq = link.last_seq.get("SYS_STATUS", 0)
         if seq > evidence.status_watermark:
             evidence.final_status_seq = seq
-    evidence.heartbeat_after = link.heartbeat_after(link.rx_seq, FINAL_HEARTBEAT_TIMEOUT_S)
-    if challenge_names:
-        evidence.challenge = link.reread_params(challenge_names, timeout=FRESH_TIMEOUT_S)
+    evidence.challenge_sent = True
+    evidence.challenge_seq = link.ping()
+    after = link.rx_seq if evidence.challenge_seq is None else evidence.challenge_seq
+    evidence.heartbeat_after = link.heartbeat_after(after, FINAL_HEARTBEAT_TIMEOUT_S)
     return evidence
 
 
@@ -1045,10 +1144,11 @@ def step_params_final(
 
 
 def step_link_final(link: MavLink, evidence: FinalEvidence) -> CheckResult:
-    """The autopilot answered requests sent at the end of the run, and a
-    heartbeat arrived after the last reading. Queued messages from a vehicle
-    that has gone cannot do either. The sender checks of the link (sequence,
-    time stamps, a second autopilot) must be clean."""
+    """The autopilot answered requests sent at the end of the run, echoed the
+    nonce of the TIMESYNC challenge sent after every other reading, and a
+    heartbeat arrived after that answer. Queued messages from a vehicle that
+    has gone cannot echo a nonce made after they were sent. The sender checks
+    of the link (sequence, time stamps, a second autopilot) must be clean."""
     title = "MAVLink link alive at the end of the run"
     hb_age = link.heartbeat_age()
     missing = evidence.reread_missing
@@ -1058,8 +1158,8 @@ def step_link_final(link: MavLink, evidence: FinalEvidence) -> CheckResult:
         "heartbeat_after_last_reading": evidence.heartbeat_after,
         "reread_answered": len(evidence.reread),
         "reread_wanted": len(evidence.reread_wanted),
-        "final_challenge": evidence.challenge_wanted,
-        "final_challenge_answered": not evidence.challenge_missing,
+        "final_challenge": "TIMESYNC nonce" if evidence.challenge_sent else None,
+        "final_challenge_answered": evidence.challenge_answered,
         "foreign_senders": {f"{sysid}/{compid}": count for (sysid, compid), count in sorted(link.foreign.items())},
         "security": link.security_summary(),
     }
@@ -1074,16 +1174,18 @@ def step_link_final(link: MavLink, evidence: FinalEvidence) -> CheckResult:
             f"{len(missing)} of {len(evidence.reread_wanted)} parameter(s) not answered at the end of the run: "
             "the autopilot does not answer requests sent now"
         )
+    if not evidence.challenge_sent:
+        problems.append("the TIMESYNC challenge was not sent: the link was silent at the end of the run")
+    elif not evidence.challenge_answered:
+        problems.append(
+            "the autopilot did not echo the last request of the run (a TIMESYNC challenge with a random nonce made "
+            f"after every other reading) within {FRESH_TIMEOUT_S:g} s: frames still queued on the link can come "
+            "from a vehicle that is gone, and none of them can carry that nonce"
+        )
     if not evidence.heartbeat_after:
         problems.append(
             f"no autopilot heartbeat arrived after the last reading (waited {FINAL_HEARTBEAT_TIMEOUT_S:g} s): "
             "messages still queued on the link can come from a vehicle that is gone"
-        )
-    if evidence.challenge_missing:
-        problems.append(
-            f"the autopilot did not answer the last request of the run (PARAM_REQUEST_READ "
-            f"{', '.join(evidence.challenge_missing)}), sent after every other reading: frames still queued on the "
-            "link can come from a vehicle that is gone"
         )
     if not link.alive():
         problems.append(f"last autopilot heartbeat {_age_text(hb_age)} (limit {MAX_HEARTBEAT_AGE_S:g} s)")
@@ -1101,7 +1203,7 @@ def step_link_final(link: MavLink, evidence: FinalEvidence) -> CheckResult:
     return CheckResult(
         "link", title, PASS,
         f"autopilot {sysid}/{compid}: {len(evidence.reread)} parameters answered at the end, "
-        "heartbeat after the last reading, last request answered",
+        "TIMESYNC challenge echoed, heartbeat after it",
         data=data,
     )
 
@@ -1244,10 +1346,10 @@ def run(args, ui: Ui | None = None, link_factory: Callable[..., MavLink] = MavLi
         record(step_prearm(link))
 
         # End of the run: drain what is still on the way, read again, prove
-        # the link with a heartbeat after the last reading and an answer to a
-        # last request. Only then grade.
+        # the link with a TIMESYNC nonce echoed after the last reading and a
+        # heartbeat after that answer. Only then grade.
         reread = final_reread_names(vehicle_params, script_names)
-        evidence = collect_final_evidence(link, reread, final_challenge_names(vehicle_params, reread))
+        evidence = collect_final_evidence(link, reread)
         # the EKF again: a NaN that arrived in the end-of-run collection fails it
         for index, result in enumerate(results):
             if result.id == "ekf":

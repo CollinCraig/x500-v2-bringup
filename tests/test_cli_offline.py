@@ -115,10 +115,12 @@ def test_interactive_switch_steps_are_recorded(bench):
 def test_tool_is_read_only_outside_simulator_mode(bench):
     """On a real vehicle the tool never sets a parameter, never sends an RC
     override and never sends an arm command. PARAM_REQUEST_READ is the
-    end-of-run re-read of the safety settings (a read request)."""
+    end-of-run re-read of the safety settings (a read request). TIMESYNC is
+    the challenge of the RC loss test and of the end of the run: ArduPilot
+    only echoes it, nothing on the vehicle changes."""
     bench.run("--opendroneid", "--interactive")
     sent = bench.vehicle.sent_types
-    assert set(sent) == {"HEARTBEAT", "COMMAND_LONG", "PARAM_REQUEST_LIST", "PARAM_REQUEST_READ"}
+    assert set(sent) == {"HEARTBEAT", "COMMAND_LONG", "PARAM_REQUEST_LIST", "PARAM_REQUEST_READ", "TIMESYNC"}
     assert set(bench.vehicle.commands) == {
         MAV.MAV_CMD_SET_MESSAGE_INTERVAL, MAV.MAV_CMD_REQUEST_MESSAGE, MAV.MAV_CMD_RUN_PREARM_CHECKS,
     }

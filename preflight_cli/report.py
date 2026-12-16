@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -90,9 +91,24 @@ def report_basename(info: RunInfo) -> str:
     return f"bench-signoff-{utc_stamp(info.started_utc)}-{info.battery}-{info.env}"
 
 
+def json_safe(value):
+    """The value with every NaN or infinite float, at any depth, replaced by
+    the string "NaN", "Infinity" or "-Infinity" (tuples become lists), so
+    that the report is strict RFC 8259 JSON. A null would read as "no
+    value"; the string keeps what the vehicle sent."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return "NaN" if math.isnan(value) else ("Infinity" if value > 0 else "-Infinity")
+    if isinstance(value, dict):
+        return {key: json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [json_safe(item) for item in value]
+    return value
+
+
 def to_json_dict(info: RunInfo, results: Sequence[CheckResult]) -> dict:
+    """The JSON report. Strict JSON: non-finite floats are strings (json_safe)."""
     blockers = signoff_blockers(info, results)
-    return {
+    return json_safe({
         "tool": "x500-preflight",
         "tool_version": __version__,
         "verdict": overall_verdict(results),
@@ -118,7 +134,7 @@ def to_json_dict(info: RunInfo, results: Sequence[CheckResult]) -> dict:
             status: sum(1 for r in results if r.status == status) for status in ("PASS", "WARN", "FAIL", "SKIP")
         },
         "checks": [r.to_dict() for r in results],
-    }
+    })
 
 
 def to_markdown(info: RunInfo, results: Sequence[CheckResult]) -> str:
@@ -193,6 +209,7 @@ def write_reports(out_dir: str | Path, info: RunInfo, results: Sequence[CheckRes
     json_path = out_path / f"{base}.json"
     md_path.write_text(to_markdown(info, results), encoding="utf-8", newline="\n")
     json_path.write_text(
-        json.dumps(to_json_dict(info, results), indent=2, sort_keys=False) + "\n", encoding="utf-8", newline="\n"
+        json.dumps(to_json_dict(info, results), indent=2, sort_keys=False, allow_nan=False) + "\n",
+        encoding="utf-8", newline="\n",
     )
     return md_path, json_path

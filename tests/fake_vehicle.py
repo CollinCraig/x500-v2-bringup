@@ -9,9 +9,11 @@ The model covers what the CLI looks at: parameters, AUTOPILOT_VERSION,
 SYS_STATUS, RC_CHANNELS, flight mode switching from the mode channel, the
 arm switch with the Motor Emergency Stop interlock, EKF source switching,
 EKF_STATUS_REPORT, DISTANCE_SENSOR, OPTICAL_FLOW, FENCE_STATUS, pre-arm
-texts, MAV_CMD_REQUEST_MESSAGE for every streamed message, and the
-WDG_ALIVE / SBG_ALIVE counters of the two Lua safety scripts. It also records
-every message type that the tool sends.
+texts, MAV_CMD_REQUEST_MESSAGE for every streamed message, TIMESYNC requests
+(answered as ArduCopter 4.7.2 GCS_MAVLINK::handle_timesync does: tc1 its own
+time in nanoseconds, ts1 copied from the request) and the WDG_ALIVE /
+SBG_ALIVE counters of the two Lua safety scripts. It also records every
+message type that the tool sends.
 """
 
 from __future__ import annotations
@@ -266,6 +268,10 @@ class FakeVehicle:
                 self._send(tx.param_value_encode(name.encode("ascii"), float(self.params[name]), MAV.MAV_PARAM_TYPE_REAL32, len(self.params), 0))
         elif mtype == "PARAM_SET":
             self.params[message.param_id] = message.param_value
+        elif mtype == "TIMESYNC" and message.tc1 == 0:
+            # a request: reply with our time (never 0) and the request's ts1, unchanged
+            tc1 = int((self.clock.now - self.boot) * 1e9) + 1
+            self._send(tx.timesync_encode(tc1, message.ts1))
         elif mtype == "RC_CHANNELS_OVERRIDE":
             self.override = {
                 ch: getattr(message, f"chan{ch}_raw") for ch in range(1, 9) if getattr(message, f"chan{ch}_raw") not in (0, 65535)
