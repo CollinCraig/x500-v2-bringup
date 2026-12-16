@@ -108,6 +108,30 @@ on `3def3cf` and passes after the fix. In short:
 The offline tests were run on this change. The SITL scenarios were not run
 again.
 
+Status on 2026-12-16, fifth change: a fourth blind review (GPT-6.3 Astra) of
+`d6344d2` found three P0 edge cases in the bench sign-off. All are fixed on
+branch `fix/mythos-bringup-safety`. The round 4 section of
+`tests/test_astra_regressions.py` reproduces each counterexample: it fails
+on `d6344d2` and passes after the fix. In short:
+
+- The RUN gate waits for a heartbeat that arrives after the gate starts,
+  then for an RC frame that arrives after that heartbeat, and both must be
+  at most 1.0 s old when the gate is graded. One DISARM frame, 3.5 s of no
+  RC frames and a heartbeat 3 s late no longer permit RUN with CH5 at ARM.
+- An unfinished chunked STATUSTEXT is kept for the whole run, with no
+  timeout. A second chunk that comes 2.2 s, 20 s or 30 s late is still
+  joined, so "Arming " + "motors" fails `disarmed`. At most 256 unfinished
+  texts are kept; more latches a fault that fails the sign-off.
+- Before the first heartbeat, a safety critical STATUSTEXT (an arming
+  notice, ERROR or worse, a script fault) pushed out by the hold cap is kept.
+  Every frame pushed out is counted per sender. If the link locks onto a
+  sender whose frames overflowed the hold, `disarmed`, `link` and `scripts`
+  fail and the RUN and arm gates refuse: "Arming motors" followed by 1,024
+  informational texts is not a sign-off.
+
+The offline tests were run on this change. The SITL scenarios were not run
+again.
+
 ## 1. Environment
 
 | Item | Value |

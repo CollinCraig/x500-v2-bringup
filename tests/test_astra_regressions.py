@@ -9,8 +9,11 @@ Round 1 (P0, P1-2 to P1-11): every test fails on the tool before that fix
 Round 2 (R2 P0-1 to P0-3, R2 P1-4 to P1-12): every test fails on 77b5fad
 and passes after the fix.
 
-Round 3 (R3 P0-1 to P0-4, R3 P1-5 to P1-7, at the end of this file): every
-test fails on 3def3cf and passes after the fix.
+Round 3 (R3 P0-1 to P0-4, R3 P1-5 to P1-7): every test fails on 3def3cf
+and passes after the fix.
+
+Round 4 (R4 P0-1 to P0-3, at the end of this file): every test fails on
+d6344d2 and passes after the fix.
 
 A test whose docstring says "guard" checks that a fix did not break the
 normal case. Guards that call a function the fix added cannot run on the
@@ -2059,3 +2062,189 @@ def test_r3_p1_7_report_json_replaces_non_finite_floats_at_any_depth():
     assert parsed["b"][0] == 1.5 and parsed["d"][1] == 2
     for value in (parsed["a"], parsed["b"][1], parsed["b"][2]["c"], parsed["d"][0], parsed["e"]["f"]["g"][0]):
         assert isinstance(value, str)
+
+
+# =============================================================================
+# Round 4: blind Astra review of d6344d2
+# =============================================================================
+
+
+# -----------------------------------------------------------------------------
+# R4 P0-1: a stale RC reading never permits the RUN prompt
+# -----------------------------------------------------------------------------
+
+
+class StaleRcAtRunGateVehicle(WatchedVehicle):
+    """At the RUN gate after the arm test: one RC_CHANNELS frame with CH5 at
+    DISARM, then no RC_CHANNELS for 3.5 s and no heartbeat for 3 s, and CH5
+    moves to ARM right after that one frame."""
+
+    def __init__(self, clock, params) -> None:
+        super().__init__(clock, params)
+        self.staged = False
+        self.rc_until = -1e9
+        self.hb_until = -1e9
+
+    def stage(self) -> None:
+        self.staged = True
+        super()._stream(MAV.MAVLINK_MSG_ID_RC_CHANNELS)  # the one DISARM frame
+        self.rc_until = self.clock.now + 3.5
+        self.hb_until = self.clock.now + 3.0
+        self.transmitter[self.channel_for(rc.AUX_ARM_DISARM)] = 2000
+
+    def _stream(self, msg_id: int) -> None:
+        if msg_id == MAV.MAVLINK_MSG_ID_RC_CHANNELS and self.clock.now < self.rc_until:
+            return
+        super()._stream(msg_id)
+
+    def _heartbeat(self) -> None:
+        if self.clock.now < self.hb_until:
+            return
+        super()._heartbeat()
+
+
+def test_r4_p0_1_stale_disarm_frame_with_a_late_heartbeat_never_gets_the_run_prompt(monkeypatch, tmp_path):
+    bench = Bench(monkeypatch, tmp_path, vehicle_cls=StaleRcAtRunGateVehicle)
+    vehicle = bench.vehicle
+
+    def stage(v, lnk) -> None:
+        if lnk.phase == "rc_switches (estop_back)" and not v.staged:
+            v.stage()
+
+    bench._wrap("disarmed_problems", before=stage)
+    code, data = bench.run("--opendroneid", "--interactive")
+    stop = vehicle.channel_for(rc.AUX_MOTOR_ESTOP)
+    arm = vehicle.channel_for(rc.AUX_ARM_DISARM)
+    assert vehicle.staged and vehicle.transmitter[arm] == 2000
+    assert stop_release_prompts(bench.ui) == []
+    assert vehicle.transmitter[stop] == 2000  # the stop stayed at STOP
+    back = steps_of(data)["estop_back"]
+    assert back["status"] == FAIL and back["detail"].startswith("not run")
+    assert f"CH{arm}" in back["detail"] and "not at DISARM" in back["detail"]
+    assert code == 1 and data["valid_for_flight_signoff"] is False
+
+
+# -----------------------------------------------------------------------------
+# R4 P0-2: a late second chunk of an arming notice is still joined
+# -----------------------------------------------------------------------------
+
+
+class DelayedChunkBriefArmVehicle(SplitNoticeBriefArmVehicle):
+    """SplitNoticeBriefArmVehicle whose second chunk ("motors") comes
+    `delay` seconds after the first one ("Arming ")."""
+
+    delay = 2.2
+
+    def __init__(self, clock, params) -> None:
+        super().__init__(clock, params)
+        self.late_chunk_at: float | None = None
+        self.late_chunk_sent = False
+
+    def _heartbeat(self) -> None:
+        if self.armed and self.disarm_at is None:
+            self.ever_armed = True
+            self._send(self.vehicle_tx.statustext_encode(6, self.chunks[0].encode("ascii"), 42, 0))
+            self.late_chunk_at = self.clock.now + self.delay
+            self.disarm_at = self.clock.now + 0.3
+            self.last_hb = self.clock.now
+            return
+        WatchedVehicle._heartbeat(self)
+
+    def _generate(self) -> None:
+        if self.late_chunk_at is not None and not self.late_chunk_sent and self.clock.now >= self.late_chunk_at:
+            self.late_chunk_sent = True
+            self._send(self.vehicle_tx.statustext_encode(6, self.chunks[1].encode("ascii"), 42, 1))
+        super()._generate()
+
+
+@pytest.mark.parametrize("delay", [2.2, 20.0])
+def test_r4_p0_2_second_chunk_of_an_arming_notice_late_still_fails(monkeypatch, tmp_path, delay):
+    bench = Bench(monkeypatch, tmp_path, vehicle_cls=DelayedChunkBriefArmVehicle)
+    bench.vehicle.delay = delay
+    code, data = bench.run("--opendroneid", "--interactive")
+    assert bench.vehicle.ever_armed is True and bench.vehicle.armed is False
+    assert bench.vehicle.late_chunk_sent  # "motors" arrived during the run
+    disarmed = by_id(data)["disarmed"]
+    assert disarmed["status"] == FAIL and "Arming motors" in text_of(disarmed)
+    assert code == 1 and data["valid_for_flight_signoff"] is False
+
+
+def test_r4_p0_2_link_joins_a_chunk_that_comes_30_s_later(monkeypatch, tmp_path):
+    bench = Bench(monkeypatch, tmp_path)
+    vehicle = bench.vehicle
+    lnk = link.MavLink("/dev/ttyACM0")
+    lnk.wait_heartbeat(5.0)
+    first, second = SPLIT_NOTICES["two_chunks"]
+    vehicle._send(vehicle.vehicle_tx.statustext_encode(6, first.encode("ascii"), 42, 0))
+    lnk.pump(30.0)
+    assert lnk.armed_events == []
+    vehicle._send(vehicle.vehicle_tx.statustext_encode(6, second.encode("ascii"), 42, 1))
+    lnk.pump(0.1)
+    assert [what for (_, _, _, what) in lnk.armed_events] == [f"STATUSTEXT {first + second!r}"]
+    assert cli.armed_problem(lnk)
+
+
+def test_r4_p0_2_too_many_unfinished_chunked_texts_latch_a_fault(monkeypatch, tmp_path):
+    bench = Bench(monkeypatch, tmp_path)
+    vehicle = bench.vehicle
+    lnk = link.MavLink("/dev/ttyACM0")
+    lnk.wait_heartbeat(5.0)
+    assert lnk.evidence_faults() == []
+    for msg_id in range(1, link.MAX_PENDING_CHUNKED_TEXTS + 2):
+        vehicle._send(vehicle.vehicle_tx.statustext_encode(6, ("x" * 50).encode("ascii"), msg_id, 0))
+    lnk.pump(0.1)
+    assert lnk.chunk_overflow == 1
+    assert len(lnk.incomplete_texts()) == link.MAX_PENDING_CHUNKED_TEXTS
+    faults = lnk.evidence_faults()
+    assert faults and "chunked STATUSTEXT" in faults[0]
+    assert cli.armed_problem(lnk)  # the RUN and arm gates fail closed
+
+
+# -----------------------------------------------------------------------------
+# R4 P0-3: frames lost to the pre-lock cap never pass silently
+# -----------------------------------------------------------------------------
+
+
+class PreLockFloodVehicle(WatchedVehicle):
+    """Before its first heartbeat: `lead` texts, then `flood` informational
+    texts. Every heartbeat is disarmed."""
+
+    lead = ["Arming motors"]
+    flood = link.PRELOCK_MAX_TEXTS
+
+    def __init__(self, clock, params) -> None:
+        super().__init__(clock, params)
+        self.flooded = False
+
+    def _generate(self) -> None:
+        if not self.flooded and not self.closed:
+            self.flooded = True
+            for text in self.lead:
+                self.send_text(text)
+            for index in range(self.flood):
+                self.send_text(f"Info {index}")
+        super()._generate()
+
+
+PRELOCK_FLOODS = {
+    # "Arming motors", then 1,024 informational texts: the notice is the oldest
+    "arming_then_1024": (["Arming motors"], link.PRELOCK_MAX_TEXTS),
+    # no arming notice, but frames of the autopilot were evicted
+    "informational_only": ([], link.PRELOCK_MAX_TEXTS + 50),
+}
+
+
+@pytest.mark.parametrize("flood", sorted(PRELOCK_FLOODS))
+def test_r4_p0_3_prelock_overflow_of_the_autopilot_is_not_a_signoff(monkeypatch, tmp_path, flood):
+    bench = Bench(monkeypatch, tmp_path, vehicle_cls=PreLockFloodVehicle)
+    bench.vehicle.lead, bench.vehicle.flood = PRELOCK_FLOODS[flood]
+    code, data = bench.run("--opendroneid", "--interactive")
+    assert bench.vehicle.flooded
+    checks_by_id = by_id(data)
+    for check_id in ("disarmed", "link", "scripts"):
+        assert checks_by_id[check_id]["status"] == FAIL, check_id
+        assert "before the first autopilot heartbeat" in text_of(checks_by_id[check_id]), check_id
+    if bench.vehicle.lead:
+        assert "Arming motors" in text_of(checks_by_id["disarmed"])  # the notice itself was kept
+    assert run_prompts(bench.ui) == []
+    assert code == 1 and data["valid_for_flight_signoff"] is False

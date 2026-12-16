@@ -81,6 +81,11 @@ MODE_CHECK_TIMEOUT_S = 3.0
 # loss test: an autopilot heartbeat and an RC_CHANNELS frame that arrive
 # after the request, graded only after both waits.
 DISARMED_HEARTBEAT_TIMEOUT_S = MAX_HEARTBEAT_AGE_S + 1.0
+# Receive order alone does not make a reading current: a frame that arrived
+# after the request can still be seconds old by the time of the prompt. The
+# RC_CHANNELS frame must also arrive after that heartbeat, and both must be
+# at most this old when the gate is graded, with no read before the prompt.
+RELEASE_MAX_AGE_S = 1.0
 
 # RC loss: read what is queued for this long before the OFF prompt (it is
 # ignored, but an armed heartbeat in it stops the test before the prompt).
@@ -397,12 +402,17 @@ def changed_params_problem(link: MavLink, baseline: Mapping[str, float] | None) 
 
 def armed_problem(link: MavLink) -> list[str]:
     """A problem line if the vehicle is armed now or reported ARMED at any
-    time of the run so far (heartbeat or arming notice). No read."""
+    time of the run so far (heartbeat or arming notice), or if autopilot
+    frames that could hold an arming notice were lost (evidence_faults). No
+    read."""
     if link.armed():
         return ["the vehicle is ARMED"]
     if link.armed_events:
         seen = ", ".join(dict.fromkeys(f"{phase or 'start'}: {what}" for (_, _, phase, what) in link.armed_events[:3]))
         return [f"the vehicle reported ARMED earlier in the run ({seen})"]
+    lost = link.evidence_faults()
+    if lost:
+        return [f"the armed state of the run is not proven: {lost[0]}"]
     return []
 
 
@@ -448,24 +458,38 @@ def release_blockers(link: MavLink, arm_channel: int | None, since: int | None =
 
     The vehicle must be disarmed now and must never have reported ARMED in
     the run, and the arm switch (arm_channel) must read DISARM. since: the
-    heartbeat and the RC_CHANNELS frame must have arrived after this receive
-    position; None: they must be fresh (MAX_MESSAGE_AGE_S)."""
+    heartbeat must have arrived after this receive position and the
+    RC_CHANNELS frame after that heartbeat, and both must be at most
+    RELEASE_MAX_AGE_S old now (receive order and age); None: the heartbeat
+    must be current and the RC_CHANNELS frame at most RELEASE_MAX_AGE_S
+    old."""
     problems: list[str] = []
     if since is None:
         heartbeat_ok = link.alive()
-        rc_msg = link.fresh("RC_CHANNELS")
+        rc_msg = link.fresh("RC_CHANNELS", RELEASE_MAX_AGE_S)
+        heartbeat_problem = f"no autopilot heartbeat within {DISARMED_HEARTBEAT_TIMEOUT_S:g} s"
     else:
-        heartbeat_ok = link.last_seq.get("AP_HEARTBEAT", 0) > since and link.alive()
-        rc_msg = link.last.get("RC_CHANNELS") if link.last_seq.get("RC_CHANNELS", 0) > since else None
-    if not heartbeat_ok:
-        problems.append(
-            f"no autopilot heartbeat within {DISARMED_HEARTBEAT_TIMEOUT_S:g} s: the armed state is not proven"
+        hb_seq = link.last_seq.get("AP_HEARTBEAT", 0)
+        hb_age = link.heartbeat_age()
+        heartbeat_ok = hb_seq > since and hb_age <= RELEASE_MAX_AGE_S
+        rc_current = (
+            link.last_seq.get("RC_CHANNELS", 0) > max(since, hb_seq) and link.age("RC_CHANNELS") <= RELEASE_MAX_AGE_S
         )
+        rc_msg = link.last.get("RC_CHANNELS") if rc_current and heartbeat_ok else None
+        if hb_seq <= since:
+            heartbeat_problem = f"no autopilot heartbeat within {DISARMED_HEARTBEAT_TIMEOUT_S:g} s"
+        else:
+            heartbeat_problem = f"the last autopilot heartbeat is {_age_text(hb_age)} (limit {RELEASE_MAX_AGE_S:g} s)"
+    if not heartbeat_ok:
+        problems.append(f"{heartbeat_problem}: the armed state is not proven")
     problems += armed_problem(link)
     if arm_channel is not None:
         pwm = None if rc_msg is None else getattr(rc_msg, f"chan{arm_channel}_raw")
         if rc.aux_position(pwm) != "low":
-            seen = "no fresh RC_CHANNELS" if pwm is None else f"{pwm} us"
+            seen = (
+                f"no RC_CHANNELS after the heartbeat and at most {RELEASE_MAX_AGE_S:g} s old" if pwm is None
+                else f"{pwm} us"
+            )
             problems.append(f"the arm switch (CH{arm_channel}) is not at DISARM ({seen})")
     return problems
 
@@ -473,16 +497,20 @@ def release_blockers(link: MavLink, arm_channel: int | None, since: int | None =
 def disarmed_problems(link: MavLink, arm_channel: int) -> list[str]:
     """The one safety gate before every prompt that moves the emergency stop
     to RUN (the first one and the release after the arm test) and before the
-    RC loss test. Waits for an autopilot heartbeat and an RC_CHANNELS frame
-    that both arrive after this call, then grades everything read up to the
-    end of both waits (release_blockers): an arm during the RC wait is seen.
-    Empty when the vehicle is proven disarmed with the arm switch at DISARM."""
+    RC loss test. Waits for an autopilot heartbeat that arrives after this
+    call, then for an RC_CHANNELS frame that arrives after that heartbeat,
+    then grades everything read up to the end of both waits
+    (release_blockers): an arm during the RC wait is seen, and both readings
+    must be at most RELEASE_MAX_AGE_S old, so a DISARM frame from before a
+    late heartbeat never permits RUN. Empty when the vehicle is proven
+    disarmed with the arm switch at DISARM."""
     since = link.rx_seq
-    link.heartbeat_after(since, DISARMED_HEARTBEAT_TIMEOUT_S)
-    try:
-        link.wait(lambda: link.last_seq.get("RC_CHANNELS", 0) > since, FRESH_TIMEOUT_S, "fresh RC_CHANNELS")
-    except LinkTimeout:
-        pass
+    if link.heartbeat_after(since, DISARMED_HEARTBEAT_TIMEOUT_S):
+        hb_seq = link.last_seq.get("AP_HEARTBEAT", 0)
+        try:
+            link.wait(lambda: link.last_seq.get("RC_CHANNELS", 0) > hb_seq, FRESH_TIMEOUT_S, "fresh RC_CHANNELS")
+        except LinkTimeout:
+            pass
     return release_blockers(link, arm_channel, since)
 
 
@@ -1068,6 +1096,8 @@ def step_scripts(link: MavLink) -> CheckResult:
     counters, and every NAMED_VALUE_FLOAT for NaN or infinity."""
     texts = [(severity, text) for (_, severity, text) in link.statustexts] + link.incomplete_texts()
     faults = checks.script_fault_texts(texts)
+    # autopilot texts that were lost can hold a script fault: never a pass
+    faults += [f"STATUSTEXT lost: {fault}" for fault in link.evidence_faults()]
     counters: dict[str, checks.AliveCounter | None] = {}
     for name in checks.SCRIPT_ALIVE_COUNTERS:
         count = link.named_count.get(name, 0)
@@ -1148,7 +1178,8 @@ def step_link_final(link: MavLink, evidence: FinalEvidence) -> CheckResult:
     nonce of the TIMESYNC challenge sent after every other reading, and a
     heartbeat arrived after that answer. Queued messages from a vehicle that
     has gone cannot echo a nonce made after they were sent. The sender checks
-    of the link (sequence, time stamps, a second autopilot) must be clean."""
+    of the link (sequence, time stamps, a second autopilot) must be clean,
+    and no autopilot frame may have been lost to a cap (evidence_faults)."""
     title = "MAVLink link alive at the end of the run"
     hb_age = link.heartbeat_age()
     missing = evidence.reread_missing
@@ -1162,6 +1193,9 @@ def step_link_final(link: MavLink, evidence: FinalEvidence) -> CheckResult:
         "final_challenge_answered": evidence.challenge_answered,
         "foreign_senders": {f"{sysid}/{compid}": count for (sysid, compid), count in sorted(link.foreign.items())},
         "security": link.security_summary(),
+        "prelock_overflow": link.prelock_lost,
+        "prelock_overflow_kept": link.prelock_lost_kept,
+        "chunk_overflow": link.chunk_overflow,
     }
     problems: list[str] = []
     if evidence.final_status_seq is None:
@@ -1194,6 +1228,11 @@ def step_link_final(link: MavLink, evidence: FinalEvidence) -> CheckResult:
             "link", title, FAIL, "link lost before the end of the run",
             problems + ["results that rely on the end of the run cannot be trusted"], data,
         )
+    lost = link.evidence_faults()
+    if lost:
+        return CheckResult(
+            "link", title, FAIL, "autopilot frames were lost: the run cannot prove what they said", lost, data,
+        )
     anomalies = link.sender_anomalies()
     if anomalies:
         return CheckResult(
@@ -1211,7 +1250,8 @@ def step_link_final(link: MavLink, evidence: FinalEvidence) -> CheckResult:
 def step_disarmed(link: MavLink, evidence: FinalEvidence) -> CheckResult:
     """The vehicle never armed: no autopilot heartbeat with the armed flag
     and no arming notice (STATUSTEXT "Arming motors") at any time of the
-    run, and the heartbeat after the last reading shows it disarmed."""
+    run, no autopilot frame lost to a cap (evidence_faults), and the
+    heartbeat after the last reading shows it disarmed."""
     title = "Vehicle disarmed for the whole run (heartbeats, arming notices)"
     events = list(link.armed_events)
     phases = list(dict.fromkeys(phase or "start" for (_, _, phase, _) in events))
@@ -1220,6 +1260,8 @@ def step_disarmed(link: MavLink, evidence: FinalEvidence) -> CheckResult:
         "armed_events": len(events),
         "armed_phases": phases,
         "armed_at_end": link.armed(),
+        "prelock_overflow": link.prelock_lost,
+        "chunk_overflow": link.chunk_overflow,
     }
     problems: list[str] = []
     if events:
@@ -1228,6 +1270,7 @@ def step_disarmed(link: MavLink, evidence: FinalEvidence) -> CheckResult:
             "A props-off bench run never arms"
         )
         problems += [f"{phase or 'start'}: {what}" for (_, _, phase, what) in events[:5]]
+    problems += [f"arming evidence lost: {fault}" for fault in link.evidence_faults()]
     if not evidence.heartbeat_after:
         problems.append("no autopilot heartbeat after the last reading: the armed state at the end is not proven")
     elif link.armed():

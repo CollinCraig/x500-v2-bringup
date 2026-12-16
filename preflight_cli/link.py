@@ -20,6 +20,16 @@ sender (a companion computer, a second vehicle, another ground station) is
 dropped and counted in `foreign` (before the lock: `dropped_before_lock`);
 a second autopilot is also counted in `other_autopilots`.
 
+The hold before the lock is bounded (PRELOCK_MAX_TEXTS, PRELOCK_MAX_OTHER).
+A STATUSTEXT that the cap pushes out is kept anyway when it is safety
+critical (an arming notice, ERROR or worse, a script fault), in a separate
+hold of PRELOCK_MAX_CRITICAL. Every frame that is pushed out of the first
+two holds, kept or not, is counted per sender in `prelock_evicted`. If the
+link then locks onto a sender whose frames overflowed the hold, that is
+latched in `prelock_lost` and reported by `evidence_faults()`: the run
+cannot prove what every frame said, so the sign-off fails closed. A flood
+before the first heartbeat cannot evict the evidence silently.
+
 Threat boundary: on an unsigned MAVLink link the system and component IDs
 of a frame are its only sender identity, and any device on the link can
 forge them. The lock therefore stops a careless second sender, not a
@@ -37,8 +47,12 @@ in `armed_events`, whoever is listening at the time. A brief arm between
 two heartbeats shows only in the notice. A MAVLink 2 STATUSTEXT sent in
 chunks (same `id`, rising `chunk_seq`) is matched on the chunks joined so
 far, so "Arming " + "motors" in two chunks is an arming notice even if the
-last chunk never comes. A chunked text whose last chunk does not arrive
-within CHUNK_TIMEOUT_S is kept as it is.
+last chunk never comes. An unfinished chunked text is kept for the whole run,
+with no timeout: a chunk that comes 2 s or 30 s late is still joined to the
+ones before it. At most MAX_PENDING_CHUNKED_TEXTS unfinished texts are kept;
+past that the oldest one is closed as it is and the overflow is latched in
+`chunk_overflow`, which `evidence_faults()` reports, so the sign-off fails
+closed instead of dropping chunks silently.
 
 `ping()` is a challenge-response: a TIMESYNC request with a fresh random
 nonce in ts1, answered only by a TIMESYNC whose ts1 echoes it (ArduPilot
@@ -66,6 +80,8 @@ os.environ.setdefault("MAVLINK20", "1")
 
 from pymavlink import mavutil  # noqa: E402
 
+from .checks import MAV_SEVERITY_ERROR, script_fault_texts  # noqa: E402
+
 MAV = mavutil.mavlink
 
 # A check may use a stored message only if it is at most this old, and only
@@ -78,14 +94,18 @@ FRESH_TIMEOUT_S = 3.0
 # MAVLink STATUSTEXT text length. A chunk this long may be followed by more
 # chunks of the same id; a shorter one (a NUL in the field) is the last.
 STATUSTEXT_CHUNK_LEN = 50
-# A chunked STATUSTEXT whose last chunk has not come after this long is kept
-# as it is (it may have been lost, or the text was a multiple of 50 long).
-CHUNK_TIMEOUT_S = 2.0
+# Unfinished chunked STATUSTEXT kept at once, for the whole run (no timeout).
+# More than this latches a fault (chunk_overflow) that fails the sign-off.
+MAX_PENDING_CHUNKED_TEXTS = 256
 
 # Frames held before the first autopilot heartbeat: at most this many
-# STATUSTEXT and this many other frames (the oldest go first).
+# STATUSTEXT and this many other frames (the oldest go first). A safety
+# critical STATUSTEXT pushed out of the first hold is kept in a third one of
+# PRELOCK_MAX_CRITICAL. Every frame pushed out, kept or not, is counted per
+# sender: if the link locks onto that sender, the sign-off fails.
 PRELOCK_MAX_TEXTS = 1024
 PRELOCK_MAX_OTHER = 4096
+PRELOCK_MAX_CRITICAL = 256
 
 # HEARTBEAT types that are never the autopilot, even on component 1.
 NOT_AUTOPILOT_TYPES = {
@@ -106,6 +126,14 @@ ARMING_NOTICE = re.compile(r"(?<![a-z])(?:arming motors|throttle armed|motors ar
 
 def arming_notice(text: str) -> bool:
     return bool(ARMING_NOTICE.search(text or ""))
+
+
+def safety_critical_text(severity: int | None, text: str) -> bool:
+    """A STATUSTEXT that a check needs: an arming notice, ERROR or worse, or
+    a Lua script fault at any severity."""
+    return arming_notice(text) or (isinstance(severity, int) and severity <= MAV_SEVERITY_ERROR) or bool(
+        script_fault_texts([(severity, text)])
+    )
 
 
 def frame_signed(msg) -> bool:
@@ -202,10 +230,16 @@ class MavLink:
         self._chunk_severity: dict[tuple[int, int, int], int] = {}
         self._chunk_started: dict[tuple[int, int, int], float] = {}
         self._chunk_armed: set[tuple[int, int, int]] = set()  # chunked texts already recorded as arming notices
+        self.chunk_overflow = 0  # unfinished chunked texts closed early because too many were open (latched)
         # frames before the first autopilot heartbeat: (arrival index, time, message)
         self._prelock_texts: deque = deque()
         self._prelock_other: deque = deque()
+        self._prelock_critical: list = []  # safety critical texts pushed out of _prelock_texts
         self._prelock_index = 0
+        self.prelock_evicted: Counter = Counter()  # (system, component) -> frames pushed out by the pre-lock caps
+        self.prelock_kept: Counter = Counter()  # (system, component) -> of those, safety critical texts kept
+        self.prelock_lost = 0  # frames of the locked autopilot pushed out before the lock (latched at the lock)
+        self.prelock_lost_kept = 0  # of those, safety critical texts that were kept and read
         # TIMESYNC challenge: every nonce sent, and the receive position of its echo
         self._nonces_sent: set[int] = set()
         self._nonce_replies: dict[int, int] = {}
@@ -227,7 +261,7 @@ class MavLink:
         self.autopilot: tuple[int, int] | None = None  # (system, component) the link is locked onto
         self.foreign: Counter = Counter()  # (system, component) -> messages dropped after the lock
         self.other_autopilots: Counter = Counter()  # (system, component) -> autopilot heartbeats from another sender
-        self.dropped_before_lock = 0  # frames of other senders that arrived before the lock, or held too long
+        self.dropped_before_lock = 0  # frames of other senders that arrived before the lock, or lost to the caps
         # sender checks of the locked autopilot (see the threat boundary above)
         self._ap_seq: int | None = None
         self.seq_rewinds = 0  # duplicate or older packet sequence numbers
@@ -287,12 +321,26 @@ class MavLink:
         self.conn.mav.rc_channels_override_send(self.target_system, self.target_component, *values)
 
     def _hold_before_lock(self, now: float, msg) -> None:
-        """Keep a frame that arrived before the first autopilot heartbeat."""
-        held = self._prelock_texts if msg.get_type() == "STATUSTEXT" else self._prelock_other
-        limit = PRELOCK_MAX_TEXTS if held is self._prelock_texts else PRELOCK_MAX_OTHER
+        """Keep a frame that arrived before the first autopilot heartbeat.
+        When a hold is full its oldest frame goes; a safety critical text
+        moves to the critical hold instead. Every frame lost is counted for
+        its sender."""
+        is_text = msg.get_type() == "STATUSTEXT"
+        held = self._prelock_texts if is_text else self._prelock_other
+        limit = PRELOCK_MAX_TEXTS if is_text else PRELOCK_MAX_OTHER
         if len(held) >= limit:
-            held.popleft()
-            self.dropped_before_lock += 1
+            item = held.popleft()
+            old = item[2]
+            sender = (old.get_srcSystem(), old.get_srcComponent())
+            self.prelock_evicted[sender] += 1
+            if (
+                is_text and len(self._prelock_critical) < PRELOCK_MAX_CRITICAL
+                and safety_critical_text(old.severity, old.text.rstrip("\x00"))
+            ):
+                self._prelock_critical.append(item)  # evictions go oldest first: stays in arrival order
+                self.prelock_kept[sender] += 1
+            else:
+                self.dropped_before_lock += 1
         self._prelock_index += 1
         held.append((self._prelock_index, now, msg))
 
@@ -303,7 +351,12 @@ class MavLink:
         source = (msg.get_srcSystem(), msg.get_srcComponent())
         self.autopilot = source
         self.target_system, self.target_component = source
-        held = list(heapq.merge(self._prelock_texts, self._prelock_other, key=lambda item: item[0]))
+        self.prelock_lost = self.prelock_evicted.get(source, 0)
+        self.prelock_lost_kept = self.prelock_kept.get(source, 0)
+        held = list(heapq.merge(
+            self._prelock_critical, self._prelock_texts, self._prelock_other, key=lambda item: item[0],
+        ))
+        self._prelock_critical.clear()
         self._prelock_texts.clear()
         self._prelock_other.clear()
         for _, then, earlier in held:
@@ -370,6 +423,27 @@ class MavLink:
         if self.other_autopilots:
             others = ", ".join(f"{s}/{c} ({n})" for (s, c), n in sorted(self.other_autopilots.items()))
             found.append(f"another autopilot is on the link: {others}. The lock may be on the wrong vehicle")
+        return found
+
+    def evidence_faults(self) -> list[str]:
+        """Latched losses of autopilot frames that may have held an arming
+        notice or a fault, in words. Any of them means the run cannot prove
+        the vehicle stayed disarmed and fault free: the sign-off fails."""
+        found = []
+        if self.prelock_lost:
+            dropped = self.prelock_lost - self.prelock_lost_kept
+            found.append(
+                f"{self.prelock_lost} frame(s) of autopilot {self.autopilot} overflowed the hold before the first "
+                f"autopilot heartbeat (more than {PRELOCK_MAX_TEXTS} STATUSTEXT or {PRELOCK_MAX_OTHER} other frames): "
+                f"{self.prelock_lost_kept} safety critical text(s) kept, {dropped} frame(s) lost. A flood before the "
+                "lock can hide an arming notice or a fault"
+            )
+        if self.chunk_overflow:
+            found.append(
+                f"{self.chunk_overflow} chunked STATUSTEXT reassembly(ies) closed early (more than "
+                f"{MAX_PENDING_CHUNKED_TEXTS} unfinished at once): an arming notice split across chunks may have "
+                "been missed"
+            )
         return found
 
     def security_summary(self) -> dict:
@@ -470,6 +544,11 @@ class MavLink:
         if key in self._chunks and chunk_seq in self._chunks[key]:
             self._finish_chunks(key, now)  # the id is used again: the old text never finished
         if key not in self._chunks:
+            if len(self._chunks) >= MAX_PENDING_CHUNKED_TEXTS:
+                # never drop chunks silently: close the oldest one and latch the overflow
+                oldest = min(self._chunk_started, key=self._chunk_started.get)
+                self.chunk_overflow += 1
+                self._finish_chunks(oldest, now)
             self._chunks[key] = {}
             self._chunk_severity[key] = msg.severity
             self._chunk_started[key] = now
@@ -492,13 +571,6 @@ class MavLink:
         self._chunk_armed.discard(key)
         self.statustexts.append((now, severity, full))
 
-    def _flush_stale_chunks(self) -> None:
-        """Chunked texts whose last chunk did not come within CHUNK_TIMEOUT_S
-        are kept as they are."""
-        now = time.time()
-        for key in [k for k, started in self._chunk_started.items() if now - started > CHUNK_TIMEOUT_S]:
-            self._finish_chunks(key, now)
-
     def pump(self, duration: float = 0.0) -> None:
         """Read everything available for at least `duration` seconds and keep
         the heartbeat (and, in a simulator, the RC override) going."""
@@ -515,8 +587,6 @@ class MavLink:
             while msg is not None:
                 self._handle(msg)
                 msg = self.conn.recv_match(blocking=False)
-            if self._chunk_started:
-                self._flush_stale_chunks()
             if time.time() >= end:
                 return
 
