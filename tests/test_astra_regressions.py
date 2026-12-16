@@ -2248,3 +2248,49 @@ def test_r4_p0_3_prelock_overflow_of_the_autopilot_is_not_a_signoff(monkeypatch,
         assert "Arming motors" in text_of(checks_by_id["disarmed"])  # the notice itself was kept
     assert run_prompts(bench.ui) == []
     assert code == 1 and data["valid_for_flight_signoff"] is False
+
+
+# -----------------------------------------------------------------------------
+# R5 P0: out-of-order chunked STATUSTEXT (0 -> 2 -> 1) waits for missing chunks
+# -----------------------------------------------------------------------------
+
+
+class OutOfOrderChunkBriefArmVehicle(SplitNoticeBriefArmVehicle):
+    """Sends a 3-chunk arming notice in order 0 -> 2 (short final) -> 1 (delayed
+    by 2.2 s). Closing on the short chunk 2 before chunk 1 arrives would miss
+    'Arming motors'."""
+
+    delay = 2.2
+    chunks = ("x" * 43 + " Arming", " " + "motors" + " " + "y" * 42, "done")
+
+    def __init__(self, clock, params) -> None:
+        super().__init__(clock, params)
+        self.mid_chunk_at: float | None = None
+        self.mid_chunk_sent = False
+
+    def _heartbeat(self) -> None:
+        if self.armed and self.disarm_at is None:
+            self.ever_armed = True
+            self._send(self.vehicle_tx.statustext_encode(6, self.chunks[0].encode("ascii"), 43, 0))
+            self._send(self.vehicle_tx.statustext_encode(6, self.chunks[2].encode("ascii"), 43, 2))
+            self.mid_chunk_at = self.clock.now + self.delay
+            self.disarm_at = self.clock.now + 0.3
+            self.last_hb = self.clock.now
+            return
+        WatchedVehicle._heartbeat(self)
+
+    def _generate(self) -> None:
+        if self.mid_chunk_at is not None and not self.mid_chunk_sent and self.clock.now >= self.mid_chunk_at:
+            self.mid_chunk_sent = True
+            self._send(self.vehicle_tx.statustext_encode(6, self.chunks[1].encode("ascii"), 43, 1))
+        super()._generate()
+
+
+def test_r5_p0_out_of_order_chunks_wait_for_contiguous_sequence(monkeypatch, tmp_path):
+    bench = Bench(monkeypatch, tmp_path, vehicle_cls=OutOfOrderChunkBriefArmVehicle)
+    code, data = bench.run("--opendroneid", "--interactive")
+    assert bench.vehicle.ever_armed is True and bench.vehicle.armed is False
+    assert bench.vehicle.mid_chunk_sent is True
+    disarmed = by_id(data)["disarmed"]
+    assert disarmed["status"] == FAIL and "Arming motors" in text_of(disarmed)
+    assert code == 1 and data["valid_for_flight_signoff"] is False

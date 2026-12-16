@@ -229,6 +229,7 @@ class MavLink:
         self._chunks: dict[tuple[int, int, int], dict[int, str]] = {}
         self._chunk_severity: dict[tuple[int, int, int], int] = {}
         self._chunk_started: dict[tuple[int, int, int], float] = {}
+        self._chunk_final: dict[tuple[int, int, int], int] = {}
         self._chunk_armed: set[tuple[int, int, int]] = set()  # chunked texts already recorded as arming notices
         self.chunk_overflow = 0  # unfinished chunked texts closed early because too many were open (latched)
         # frames before the first autopilot heartbeat: (arrival index, time, message)
@@ -559,12 +560,21 @@ class MavLink:
             self._chunk_armed.add(key)
             self._arming_text(now, joined)
         if len(text) < STATUSTEXT_CHUNK_LEN:
+            prev_final = self._chunk_final.get(key)
+            self._chunk_final[key] = chunk_seq if prev_final is None else min(prev_final, chunk_seq)
+        final_seq = self._chunk_final.get(key)
+        if (
+            final_seq is not None
+            and len(parts) == final_seq + 1
+            and all(i in parts for i in range(final_seq + 1))
+        ):
             self._finish_chunks(key, now)
 
     def _finish_chunks(self, key: tuple[int, int, int], now: float) -> None:
         parts = self._chunks.pop(key)
         severity = self._chunk_severity.pop(key, 6)
         self._chunk_started.pop(key, None)
+        self._chunk_final.pop(key, None)
         full = "".join(parts[i] for i in sorted(parts))
         if key not in self._chunk_armed and arming_notice(full):
             self._arming_text(now, full)
