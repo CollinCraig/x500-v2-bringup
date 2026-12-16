@@ -15,6 +15,7 @@ from fake_vehicle import (
     CALIBRATED,
     EKF_INDOOR_READY,
     EKF_NO_POSITION,
+    SITL_PARAMS,
     FakeVehicle,
     Operator,
     VirtualClock,
@@ -24,8 +25,8 @@ from preflight_cli.link import MAV, LinkError, is_loopback, normalise_connect_st
 from preflight_cli.profiles import load_profile
 
 
-# Two parameters that only ArduPilot SITL has.
-SIM_PARAMS = {"SIM_SPEEDUP": 1.0, "SIM_BATT_VOLTAGE": 16.7}
+# The SITL fingerprint (see fake_vehicle.SITL_PARAMS).
+SIM_PARAMS = SITL_PARAMS
 
 
 def vehicle_params(battery: str = "zeee", env: str = "outdoor", odid: bool = True) -> dict[str, float]:
@@ -113,10 +114,11 @@ def test_interactive_switch_steps_are_recorded(bench):
 
 def test_tool_is_read_only_outside_simulator_mode(bench):
     """On a real vehicle the tool never sets a parameter, never sends an RC
-    override and never sends an arm command."""
+    override and never sends an arm command. PARAM_REQUEST_READ is the
+    end-of-run re-read of the safety settings (a read request)."""
     bench.run("--opendroneid", "--interactive")
     sent = bench.vehicle.sent_types
-    assert set(sent) == {"HEARTBEAT", "COMMAND_LONG", "PARAM_REQUEST_LIST"}
+    assert set(sent) == {"HEARTBEAT", "COMMAND_LONG", "PARAM_REQUEST_LIST", "PARAM_REQUEST_READ"}
     assert set(bench.vehicle.commands) == {
         MAV.MAV_CMD_SET_MESSAGE_INTERVAL, MAV.MAV_CMD_REQUEST_MESSAGE, MAV.MAV_CMD_RUN_PREARM_CHECKS,
     }

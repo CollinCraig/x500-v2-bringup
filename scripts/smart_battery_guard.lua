@@ -21,8 +21,10 @@
 
   Samples that cannot be a pack voltage (NaN, infinity, 0 V, outside 5 to
   30 V) never reach the filters. A cell count that disagrees with
-  MOT_BAT_VOLT_MAX, or a loaded cell voltage outside 2.5 to 4.35 V, is
-  treated as critical. Once per second the script sends the counter
+  MOT_BAT_VOLT_MAX, is not a whole number of 1 to 12, or gives a loaded cell
+  voltage outside 2.5 to 4.35 V, is treated as critical. A parameter that is
+  NaN or infinite falls back to its default (SBG_ACTION: LAND); whole-number
+  parameters count only as exact whole numbers, as in the preflight tool. Once per second the script sends the counter
   SBG_ALIVE (NAMED_VALUE_FLOAT) so that a ground tool can see that it runs.
 
   It does not replace the BATT_LOW_* and BATT_CRT_* failsafes.
@@ -272,6 +274,50 @@ local function in_range(value, low, high)
    return value ~= nil and value >= low and value <= high
 end
 
+-- true for a number that is not NaN and not infinite
+local function finite(value)
+   return type(value) == "number" and value == value and value > -math.huge and value < math.huge
+end
+
+-- an exact, finite whole number as a Lua integer, else nil (1.9999999 is nil)
+local function int_value(value)
+   if not finite(value) or value ~= math.floor(value) then
+      return nil
+   end
+   return math.floor(value)
+end
+
+-- a number for a message: never an error, also for NaN and infinity
+local function num_text(value)
+   if type(value) ~= "number" then
+      return tostring(value)
+   end
+   if value ~= value then
+      return "nan"
+   end
+   if not finite(value) then
+      return value > 0 and "inf" or "-inf"
+   end
+   return string.format("%.6g", value)
+end
+
+-- a parameter value, or the default when it is NaN or infinite
+local function param_or(p, default)
+   local value = p:get()
+   if finite(value) then
+      return value
+   end
+   return default
+end
+
+local function repeat_ms()
+   local value = param_or(SBG_REPEAT_S, 30)
+   if value <= 0 then
+      value = 30
+   end
+   return value * 1000
+end
+
 -- one debounce timer step: up while active, down (not reset) while not
 local function debounce(timer, active, limit)
    if active then
@@ -281,11 +327,20 @@ local function debounce(timer, active, limit)
 end
 
 local function chemistry()
-   local chem = math.floor(SBG_CHEM:get())
-   if CURVE[chem] == nil then
+   local chem = int_value(SBG_CHEM:get())
+   if chem == nil or CURVE[chem] == nil then
       chem = CHEM_LIPO
    end
    return chem
+end
+
+-- cell count: an exact whole number of 1 to 12, else nil
+local function cell_count()
+   local cells = int_value(SBG_CELLS:get())
+   if not in_range(cells, 1, 12) then
+      return nil
+   end
+   return cells
 end
 
 -- piecewise linear state of charge (percent) from resting volts per cell
@@ -324,7 +379,7 @@ local function lowpass(previous, sample, tau)
 end
 
 local function pack_resistance_ohm()
-   local mohm = SBG_RES_MOHM:get()
+   local mohm = param_or(SBG_RES_MOHM, 0)
    if mohm > 0 then
       return mohm / 1000.0
    end
@@ -367,7 +422,7 @@ local function blind_warning(now_ms, armed, text)
 end
 
 local function send_telemetry(now_ms, reserve, rest_cell, load_pct)
-   if SBG_TELEM:get() < 1 or now_ms - last_telem_ms < 1000 then
+   if int_value(SBG_TELEM:get()) == 0 or now_ms - last_telem_ms < 1000 then
       return
    end
    last_telem_ms = now_ms
@@ -397,7 +452,10 @@ local function no_gps()
 end
 
 local function escalate()
-   local action = math.floor(SBG_ACTION:get())
+   local action = int_value(SBG_ACTION:get())
+   if action == nil then
+      action = 2 -- NaN, infinity or a fraction: LAND, the cautious choice
+   end
    if action < 1 then
       return
    end
@@ -460,7 +518,8 @@ end
 local function update()
    local now_ms = millis():toint()
    send_alive(now_ms)
-   if SBG_ENABLE:get() < 1 then
+   -- only an exact 0 disables: NaN or a fraction keeps the guard on
+   if int_value(SBG_ENABLE:get()) == 0 then
       return
    end
    local armed = arming:is_armed()
@@ -477,9 +536,13 @@ local function update()
    local chem = chemistry()
    if chem ~= last_chem then
       last_chem = chem
-      gcs:send_text(MAV_SEVERITY.INFO, string.format("SBG: battery guard ready, %s %dS", CHEM_NAME[chem], math.floor(SBG_CELLS:get())))
+      gcs:send_text(MAV_SEVERITY.INFO, string.format("SBG: battery guard ready, %s %sS", CHEM_NAME[chem], num_text(SBG_CELLS:get())))
    end
-   local cells = math.max(math.floor(SBG_CELLS:get()), 1)
+   local cells = cell_count()
+   local cells_valid = cells ~= nil
+   if not cells_valid then
+      cells = 4 -- the frame's pack, for the arithmetic only: the level is CRITICAL below
+   end
    local flying = armed and vehicle:get_likely_flying()
 
    -- 0. a sample that cannot be a pack voltage never reaches the filters
@@ -518,14 +581,19 @@ local function update()
    -- cell count plausibility: a wrong SBG_CELLS makes every estimate wrong
    local config_text = nil
    local mot_max = MOT_BAT_VOLT_MAX and MOT_BAT_VOLT_MAX:get() or 0
-   if mot_max > 0 and math.floor(mot_max / CELL_FULL_V + 0.5) ~= cells then
+   if not finite(mot_max) then
+      mot_max = 0
+   end
+   if not cells_valid then
+      config_text = "SBG: SBG_CELLS " .. num_text(SBG_CELLS:get()) .. " invalid"
+   elseif mot_max > 0 and math.floor(mot_max / CELL_FULL_V + 0.5) ~= cells then
       config_text = string.format("SBG: SBG_CELLS %d, MOT_BAT_VOLT_MAX says %d", cells, math.floor(mot_max / CELL_FULL_V + 0.5))
    elseif not in_range(loaded_cell, CELL_V_MIN, CELL_V_MAX) then
       config_text = string.format("SBG: %.2f V/cell implausible, check SBG_CELLS", loaded_cell)
    end
    local config_bad = config_text ~= nil
    if config_bad then
-      if last_config_msg_ms == nil or now_ms - last_config_msg_ms >= SBG_REPEAT_S:get() * 1000 then
+      if last_config_msg_ms == nil or now_ms - last_config_msg_ms >= repeat_ms() then
          gcs:send_text(MAV_SEVERITY.CRITICAL, config_text)
          last_config_msg_ms = now_ms
       end
@@ -542,7 +610,7 @@ local function update()
 
    -- 4. load trend
    local load_ratio = 1.0
-   local wind_pct = SBG_WIND_PCT:get()
+   local wind_pct = param_or(SBG_WIND_PCT, 130)
    if flying then
       flying_s = flying_s + DT
       local power = volts * amps
@@ -562,7 +630,7 @@ local function update()
             power_base = lowpass(power_base, power_fast, TAU_POWER_BASE)
          end
          if high and wind_s >= WIND_HOLD_S then
-            if not wind_active or (now_ms - last_wind_msg_ms) >= SBG_REPEAT_S:get() * 1000 then
+            if not wind_active or (now_ms - last_wind_msg_ms) >= repeat_ms() then
                gcs:send_text(MAV_SEVERITY.NOTICE, string.format("SBG: high load %.0f%% of hover, reserve x%.2f",
                                                                 load_ratio * 100, math.min(load_ratio, LOAD_FACTOR_MAX)))
                last_wind_msg_ms = now_ms
@@ -595,11 +663,11 @@ local function update()
    if wind_active then
       factor = math.min(math.max(load_ratio, 1.0), LOAD_FACTOR_MAX)
    end
-   local warn_at = SBG_WARN_PCT:get() * factor
-   local crit_at = SBG_CRIT_PCT:get() * factor
+   local warn_at = param_or(SBG_WARN_PCT, 20) * factor
+   local crit_at = param_or(SBG_CRIT_PCT, 10) * factor
 
    -- loaded voltage floor
-   local floor_mv = SBG_FLOOR_MV:get()
+   local floor_mv = param_or(SBG_FLOOR_MV, 0)
    if floor_mv <= 0 then
       floor_mv = DEFAULT_FLOOR_MV[chem]
    end
@@ -656,7 +724,7 @@ local function update()
       elseif level == LEVEL_OK then
          gcs:send_text(MAV_SEVERITY.INFO, string.format("SBG: reserve recovered %.0f%%", reserve))
       end
-   elseif level > LEVEL_OK and (now_ms - last_level_msg_ms) >= SBG_REPEAT_S:get() * 1000 then
+   elseif level > LEVEL_OK and (now_ms - last_level_msg_ms) >= repeat_ms() then
       report_level(now_ms, reserve, rest_cell_f, floor_hit, loaded_cell, config_bad)
    end
    if level == LEVEL_CRIT then
@@ -667,13 +735,13 @@ local function update()
    end
 
    -- sag alert
-   local sag_limit_mv = SBG_SAG_MV:get()
+   local sag_limit_mv = param_or(SBG_SAG_MV, 0)
    if sag_limit_mv <= 0 then
       sag_limit_mv = DEFAULT_SAG_MV[chem]
    end
    if armed and sag_cell * 1000 > sag_limit_mv then
       sag_s = sag_s + DT
-      if sag_s >= SAG_HOLD_S and (not sag_active or (now_ms - last_sag_msg_ms) >= SBG_REPEAT_S:get() * 1000) then
+      if sag_s >= SAG_HOLD_S and (not sag_active or (now_ms - last_sag_msg_ms) >= repeat_ms()) then
          gcs:send_text(MAV_SEVERITY.WARNING, string.format("SBG: sag %.2f V/cell at %.0f A, pack stressed", sag_cell, amps))
          sag_active = true
          last_sag_msg_ms = now_ms

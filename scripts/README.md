@@ -41,9 +41,18 @@ name and the line. `x500-preflight` reports a missing `WDG_ENABLE` or
 
 Each script sends a counter once each second as NAMED_VALUE_FLOAT:
 `WDG_ALIVE` and `SBG_ALIVE`. `x500-preflight` fails if a counter is missing,
-does not advance, or stops before the end of the run. A script from before
-these counters (or a script that stopped) therefore fails the check: copy
-the scripts of this repository again.
+does not advance, goes backwards, or has not risen above its highest value
+in the last 3 s of the run (a repeated value such as 1, 2, 2, 2 is a frozen
+script, not an advance). A script from before these counters (or a script
+that stopped) therefore fails the check: copy the scripts of this
+repository again.
+
+Both scripts treat a parameter that is NaN or infinite as not set, and a
+whole-number parameter (channel, ID, mode, cell count, action, switch) only
+as an exact whole number: 1.9999999 is not 2, and is not floored to 1. The
+preflight tool compares the same parameters exactly (the script integer
+list in `preflight_cli/params.py`), so the tool and the
+scripts never read a different channel or mode from one value.
 
 Each script uses one parameter table key (150 and 151). Do not run a second
 script that uses the same key.
@@ -79,13 +88,25 @@ invalid` (critical, every 5 s while armed).
 
 Rules:
 
-- The script acts one time for each GUIDED entry. A mode change by the pilot
-  always has priority.
-- The watch starts again each time the mode becomes GUIDED. The companion
-  gets one full timeout from that moment.
+- The script acts one time when the companion is lost, then leaves the
+  vehicle in the new mode. A mode change by the pilot always has priority.
+- The watch starts again each time the mode becomes GUIDED while the
+  companion is talking. The companion gets one full timeout from that
+  moment.
+- After the script acted, the companion stays "lost" until a new heartbeat
+  arrives. GUIDED entered again, or forced back by a ground station, without
+  that heartbeat is left at the next update (100 ms), not after a new
+  timeout.
 - The script does not put the vehicle back into GUIDED.
 - The target mode is LOITER (5), RTL (6), LAND (9) or BRAKE (17). Any other
-  value, GUIDED included, is replaced with LAND.
+  value, GUIDED included, is replaced with LAND. So is NaN, infinity or a
+  fraction such as 5.5 (`WDG: WDG_ACT_MODE nan not allowed, LAND`).
+- `WDG_CHAN`, `WDG_SYSID` or `WDG_COMPID` that is NaN, infinite, a fraction
+  or out of range: no heartbeat counts, so GUIDED is left after the timeout.
+  The script says so once (`WDG: WDG_CHAN/SYSID/COMPID invalid`).
+- `WDG_TIMEOUT_MS` is used between 200 and 10000 ms. NaN gives 1500.
+- Only an exact 0 in `WDG_ENABLE` switches the script off, and only an
+  exact 0 in `WDG_ARMED_ONLY` makes it act disarmed.
 - Only a heartbeat that arrives on MAVLink channel `WDG_CHAN` counts. A
   heartbeat with the companion IDs on another port (USB, the SiK radio) does
   not keep the watchdog quiet.
@@ -177,6 +198,13 @@ on the Li-ion curve (measured in SITL).
 | `SBG_ACTION` | 0 | 0, 1, 2 | Action at critical in flight. 0: message only. 1: RTL, or LAND if RTL is refused or `GPS1_TYPE` is 0. 2: LAND. RTL, SMART_RTL and LAND are left alone. Re-arms 30 s after leaving them while critical; escalates to LAND if the loaded cell floor holds for 5 s |
 | `SBG_REPEAT_S` | 30 | 5 to 300 | Time between repeats of an active alert, in s |
 | `SBG_TELEM` | 1 | 0 or 1 | 1: sends `SBG_PCT`, `SBG_VREST` and `SBG_LOAD` as NAMED_VALUE_FLOAT each second. `SBG_ALIVE` is always sent |
+
+Bad parameter values: `SBG_CELLS` that is not a whole number of 1 to 12
+(NaN, infinity, 3.9999998) is treated as CRITICAL
+(`SBG: SBG_CELLS nan invalid`). `SBG_ACTION` that is NaN, infinite or a
+fraction acts as 2 (LAND). A level, floor, sag, load or repeat parameter
+that is NaN or infinite uses its default. A `MOT_BAT_VOLT_MAX` that is not
+finite is ignored. Only an exact 0 in `SBG_ENABLE` switches the script off.
 
 A current that is not a number, or outside 0 to 500 A, counts as 0 A (no sag
 compensation, the cautious side). An autopilot resistance estimate that is

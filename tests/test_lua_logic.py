@@ -126,17 +126,31 @@ def test_watchdog_trips_between_1500_and_1700_ms_after_the_last_heartbeat():
     assert 1500 < trip_ms - heartbeat_ms <= 1700
 
 
-def test_watchdog_acts_once_per_guided_entry():
+def test_watchdog_acts_once_while_the_vehicle_stays_out_of_guided():
     sim = watchdog()
     fly_guided(sim, 3000)
     sim.run_until_text("WDG: companion lost", 5000)
-    sim.sim.mode = GUIDED  # a ground station forces GUIDED again without a mode change in between
-    sim.run(10000)
+    sim.run(10000)  # LOITER: nothing more to do
     assert sim.set_mode_calls() == [LOITER]
     assert sim.count_text("WDG: companion lost") == 1
 
 
-def test_watchdog_starts_again_on_a_new_guided_entry():
+def test_watchdog_guided_forced_again_without_a_heartbeat_trips_again():
+    """Astra P1-7: a ground station forces GUIDED again before the next update
+    (no other mode seen in between). The old watchdog stayed latched and
+    silent for the rest of that GUIDED entry."""
+    sim = watchdog()
+    fly_guided(sim, 3000)
+    sim.run_until_text("WDG: companion lost", 5000)
+    sim.sim.mode = GUIDED
+    sim.step()
+    assert sim.set_mode_calls() == [LOITER, LOITER]
+    assert sim.sim.mode == LOITER
+
+
+def test_watchdog_new_guided_entry_after_a_trip_gets_no_new_window():
+    """Astra P1-7: after a trip, GUIDED entered again without a companion
+    heartbeat since is left at the first update, not after a new timeout."""
     sim = watchdog()
     fly_guided(sim, 3000)
     sim.run_until_text("WDG: companion lost", 5000)
@@ -144,11 +158,23 @@ def test_watchdog_starts_again_on_a_new_guided_entry():
     sim.run(3000)
     sim.sim.mode = GUIDED
     entry_ms = sim.now_ms
-    trip_ms = sim.run_until_text("WDG: companion lost", 5000)
-    # the companion gets one full timeout from the entry
-    assert 1500 < trip_ms - entry_ms <= 1700
+    trip_ms = sim.run_until_text("WDG: companion lost", 1000)
+    assert trip_ms - entry_ms <= 100
     assert sim.set_mode_calls() == [LOITER, LOITER]
-    assert sim.count_text("WDG: watching companion") == 2
+
+
+def test_watchdog_starts_again_on_a_new_guided_entry_once_the_heartbeat_is_back():
+    sim = watchdog()
+    fly_guided(sim, 3000)
+    sim.run_until_text("WDG: companion lost", 5000)
+    sim.push_message(packed_message_stock(1, 191))
+    sim.run(500)
+    assert sim.count_text("WDG: companion heartbeat back") == 1
+    last_hb = fly_guided(sim, 5000)  # GUIDED again with the companion talking: no trip
+    assert sim.set_mode_calls() == [LOITER]
+    trip_ms = sim.run_until_text("WDG: companion lost", 4000)
+    assert 1500 < trip_ms - last_hb <= 1700
+    assert sim.set_mode_calls() == [LOITER, LOITER]
 
 
 def test_watchdog_without_any_heartbeat_trips_one_timeout_after_guided_entry():

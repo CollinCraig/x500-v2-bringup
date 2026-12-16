@@ -10,15 +10,23 @@
     - to WDG_LOWB_MODE (default 9, LAND) when the battery is at or below the
       low thresholds (BATT_LOW_VOLT, BATT_LOW_MAH) or a battery failsafe is
       active.
-  It acts once per GUIDED entry. A pilot mode change always wins. The watchdog
-  starts again each time the vehicle enters GUIDED.
+  A pilot mode change always wins: outside GUIDED the watchdog does nothing.
+  Each GUIDED entry gives the companion one full timeout, except after the
+  watchdog has acted: the companion then counts as lost until a heartbeat
+  arrives after that, and GUIDED entered again before it (even within one
+  update, with no other mode seen in between) is left at once, with no new
+  timeout.
 
   Only LOITER, RTL, LAND and BRAKE are accepted as targets; any other mode
-  number falls back to LAND. Only heartbeats that arrive on the MAVLink
-  channel WDG_CHAN count. A battery voltage that is not a number, 0 V or
-  outside 5 to 30 V never enters the filter; 2 s of such samples count as a
-  low battery. Once per second the script sends the counter WDG_ALIVE
-  (NAMED_VALUE_FLOAT) so that a ground tool can see that it runs.
+  number, a fraction, NaN or infinity falls back to LAND. Only heartbeats
+  that arrive on the MAVLink channel WDG_CHAN count. Whole-number parameters
+  (channel, IDs, modes, flags) count only as exact, finite whole numbers, the
+  same rule as the preflight tool: WDG_CHAN 1.9999999 is invalid (no
+  heartbeat counts, so GUIDED is left), never channel 1. A battery voltage
+  that is not a number, 0 V or outside 5 to 30 V never enters the filter;
+  2 s of such samples count as a low battery. Once per second the script
+  sends the counter WDG_ALIVE (NAMED_VALUE_FLOAT) so that a ground tool can
+  see that it runs.
 
   Deploy: copy to /APM/scripts/ on the autopilot SD card. Needs SCR_ENABLE,1.
   ArduCopter 4.7.x. See scripts/README.md.
@@ -43,6 +51,8 @@ local MAX_MSGS_PER_UPDATE = 20
 
 local MODE_GUIDED = 4
 local MODE_LAND = 9
+local TIMEOUT_DEFAULT_MS = 1500
+local TIMEOUT_MAX_MS = 10000  -- documented range of WDG_TIMEOUT_MS
 -- modes the watchdog may switch to: LOITER, RTL, LAND, BRAKE
 local ALLOWED_TARGETS = {[5] = true, [6] = true, [9] = true, [17] = true}
 local MODE_NAMES = {[0]="STABILIZE", [2]="ALT_HOLD", [3]="AUTO", [4]="GUIDED", [5]="LOITER",
@@ -131,10 +141,11 @@ local BATT_LOW_MAH = bind_param("BATT_LOW_MAH")
 -- state
 local last_hb_ms = nil        -- time of the last companion heartbeat
 local guided_since_ms = nil   -- time of the present GUIDED entry, nil outside GUIDED
-local tripped = false         -- true after the watchdog acted in this GUIDED entry
 local next_retry_ms = 0       -- earliest time of the next mode change attempt
 local retry_reported = false  -- one failure message per trip
-local lost_reported = false   -- true while the companion is known to be lost
+local lost_reported = false   -- the watchdog acted: the companion is lost until a heartbeat arrives after that
+local lost_since_ms = nil     -- time the watchdog decided that the companion is lost
+local config_warned = false   -- one message for invalid channel or IDs
 local volt_filt = nil         -- low-pass battery voltage
 local low_volt_since_ms = nil -- start of sustained low filtered voltage
 local bad_since_ms = nil      -- start of invalid voltage samples
@@ -148,8 +159,45 @@ local function in_range(value, low, high)
    return value ~= nil and value >= low and value <= high
 end
 
+-- true for a number that is not NaN and not infinite
+local function finite(value)
+   return type(value) == "number" and value == value and value > -math.huge and value < math.huge
+end
+
+-- an exact, finite whole number as a Lua integer, else nil. 1.9999999 is
+-- nil, not 1: the preflight tool compares these parameters exactly too.
+local function int_value(value)
+   if not finite(value) or value ~= math.floor(value) then
+      return nil
+   end
+   return math.floor(value)
+end
+
+-- a number for a message: never an error, also for NaN and infinity
+local function num_text(value)
+   if type(value) ~= "number" then
+      return tostring(value)
+   end
+   if value ~= value then
+      return "nan"
+   end
+   if not finite(value) then
+      return value > 0 and "inf" or "-inf"
+   end
+   return string.format("%.6g", value)
+end
+
 local function mode_name(mode)
-   return MODE_NAMES[mode] or string.format("mode %d", mode)
+   return MODE_NAMES[mode] or ("mode " .. num_text(mode))
+end
+
+-- WDG_TIMEOUT_MS inside two update periods to 10 s, 1500 ms if not a number
+local function timeout_ms_value()
+   local value = WDG_TIMEOUT_MS:get()
+   if not finite(value) then
+      return TIMEOUT_DEFAULT_MS
+   end
+   return math.floor(math.min(math.max(value, 2 * UPDATE_MS), TIMEOUT_MAX_MS))
 end
 
 --[[
@@ -170,16 +218,33 @@ local function decode_source(message)
    return sysid, compid, msgid
 end
 
-local function from_companion_port(chan)
-   local want = math.floor(WDG_CHAN:get())
-   return want < 0 or chan == want
+-- channel and IDs of the companion; nil for an invalid value (then no
+-- heartbeat counts, the cautious side: the watchdog leaves GUIDED)
+local function companion_config()
+   local chan = int_value(WDG_CHAN:get())
+   local sysid = int_value(WDG_SYSID:get())
+   local compid = int_value(WDG_COMPID:get())
+   if not in_range(chan, -1, 15) or not in_range(sysid, 1, 255) or not in_range(compid, 0, 255) then
+      return nil
+   end
+   return chan, sysid, compid
 end
 
-local function is_companion(sysid, compid)
-   if sysid ~= math.floor(WDG_SYSID:get()) then
+local function is_companion(sysid, compid, chan)
+   local want_chan, want_sys, want_comp = companion_config()
+   if want_chan == nil then
+      if not config_warned then
+         gcs:send_text(MAV_SEVERITY.CRITICAL, "WDG: WDG_CHAN/SYSID/COMPID invalid")
+         config_warned = true
+      end
       return false
    end
-   local want_comp = math.floor(WDG_COMPID:get())
+   if want_chan >= 0 and chan ~= want_chan then
+      return false
+   end
+   if sysid ~= want_sys then
+      return false
+   end
    return want_comp == 0 or compid == want_comp
 end
 
@@ -191,7 +256,7 @@ local function read_heartbeats()
          return
       end
       local sysid, compid, msgid = decode_source(message)
-      if msgid == HEARTBEAT_MSGID and is_companion(sysid, compid) and from_companion_port(chan) then
+      if msgid == HEARTBEAT_MSGID and is_companion(sysid, compid, chan) then
          last_hb_ms = timestamp_ms:toint()
       end
    end
@@ -224,7 +289,7 @@ local function update_voltage_filter(now_ms)
       volt_filt = volt_filt + 0.1 * (volt - volt_filt)
    end
    local low_volt = BATT_LOW_VOLT:get()
-   if low_volt ~= nil and low_volt > 0 and volt_filt <= low_volt then
+   if finite(low_volt) and low_volt > 0 and volt_filt <= low_volt then
       if low_volt_since_ms == nil then
          low_volt_since_ms = now_ms
       end
@@ -251,7 +316,7 @@ local function battery_is_low(now_ms)
    local low_mah = BATT_LOW_MAH:get()
    local consumed = battery:consumed_mah(0)
    local capacity = battery:pack_capacity_mah(0)
-   if low_mah ~= nil and low_mah > 0 and consumed ~= nil and capacity ~= nil and capacity > 0 then
+   if finite(low_mah) and low_mah > 0 and finite(consumed) and finite(capacity) and capacity > 0 then
       if capacity - consumed <= low_mah then
          return true
       end
@@ -259,14 +324,16 @@ local function battery_is_low(now_ms)
    return false
 end
 
--- a target mode from a parameter, LAND when the value is not on the list
+-- a target mode from a parameter, LAND when the value is not on the list,
+-- not a whole number, NaN or infinite
 local function target_mode(mode_param, name)
-   local mode = math.floor(mode_param:get())
-   if ALLOWED_TARGETS[mode] then
+   local raw = mode_param:get()
+   local mode = int_value(raw)
+   if mode ~= nil and ALLOWED_TARGETS[mode] then
       return mode
    end
    if not target_warned then
-      gcs:send_text(MAV_SEVERITY.WARNING, string.format("WDG: %s %d not allowed, LAND", name, mode))
+      gcs:send_text(MAV_SEVERITY.WARNING, string.format("WDG: %s %s not allowed, LAND", name, num_text(raw)))
       target_warned = true
    end
    return MODE_LAND
@@ -323,53 +390,55 @@ local function update()
    read_heartbeats()
    update_voltage_filter(now_ms)
 
-   if WDG_ENABLE:get() < 1 then
+   -- only an exact 0 disables: NaN or a fraction keeps the watchdog on
+   if int_value(WDG_ENABLE:get()) == 0 then
       guided_since_ms = nil
-      tripped = false
       return
    end
 
-   local timeout_ms = math.max(WDG_TIMEOUT_MS:get(), 2 * UPDATE_MS)
+   local timeout_ms = timeout_ms_value()
    local hb_fresh = last_hb_ms ~= nil and (now_ms - last_hb_ms) <= timeout_ms
-   if hb_fresh and lost_reported then
+   if lost_reported and hb_fresh and lost_since_ms ~= nil and last_hb_ms >= lost_since_ms then
       gcs:send_text(MAV_SEVERITY.INFO, "WDG: companion heartbeat back")
       lost_reported = false
+      lost_since_ms = nil
    end
 
    if vehicle:get_mode() ~= MODE_GUIDED then
       -- a pilot or failsafe mode change ends the watch
       guided_since_ms = nil
-      tripped = false
       return
    end
 
    if guided_since_ms == nil then
       -- entered GUIDED: start a new watch. The companion gets one full
-      -- timeout from this moment.
+      -- timeout from this moment, unless it is already known to be lost.
       guided_since_ms = now_ms
-      tripped = false
       next_retry_ms = 0
       retry_reported = false
       target_warned = false
-      gcs:send_text(MAV_SEVERITY.INFO, string.format("WDG: watching companion, timeout %d ms", math.floor(timeout_ms)))
+      gcs:send_text(MAV_SEVERITY.INFO, string.format("WDG: watching companion, timeout %d ms", timeout_ms))
    end
 
-   if tripped then
-      return
-   end
-   if WDG_ARMED_ONLY:get() >= 1 and not arming:is_armed() then
+   -- only an exact 0 acts disarmed (bench test); NaN or a fraction is armed only
+   if int_value(WDG_ARMED_ONLY:get()) ~= 0 and not arming:is_armed() then
       -- on the ground and disarmed: keep the watch window open
       guided_since_ms = now_ms
       return
    end
 
-   local reference_ms = guided_since_ms
-   if last_hb_ms ~= nil and last_hb_ms > reference_ms then
-      reference_ms = last_hb_ms
+   if not lost_reported then
+      local reference_ms = guided_since_ms
+      if last_hb_ms ~= nil and last_hb_ms > reference_ms then
+         reference_ms = last_hb_ms
+      end
+      if now_ms - reference_ms <= timeout_ms then
+         return
+      end
    end
-   if now_ms - reference_ms <= timeout_ms then
-      return
-   end
+   -- Lost: either the timeout ran out, or the watchdog acted before and no
+   -- heartbeat came since. Then a GUIDED entry gets no new window, and GUIDED
+   -- forced again between two updates does not hide behind the first trip.
    if now_ms < next_retry_ms then
       return
    end
@@ -378,9 +447,13 @@ local function update()
    if last_hb_ms ~= nil then
       silence_ms = now_ms - last_hb_ms
    end
-   lost_reported = true
+   if not lost_reported then
+      lost_reported = true
+      lost_since_ms = now_ms
+   end
    if act(now_ms, silence_ms) then
-      tripped = true
+      -- left GUIDED. If GUIDED comes back before a heartbeat, act again
+      next_retry_ms = 0
    end
 end
 
@@ -396,7 +469,7 @@ end
 mavlink:init(RX_QUEUE_LEN, 1)
 mavlink:register_rx_msgid(HEARTBEAT_MSGID)
 
-gcs:send_text(MAV_SEVERITY.INFO, string.format("WDG: companion watchdog ready sys %d comp %d",
-                                               math.floor(WDG_SYSID:get()), math.floor(WDG_COMPID:get())))
+gcs:send_text(MAV_SEVERITY.INFO, string.format("WDG: companion watchdog ready sys %s comp %s",
+                                               num_text(WDG_SYSID:get()), num_text(WDG_COMPID:get())))
 
 return protected_wrapper, 1000

@@ -118,7 +118,7 @@ x500-preflight --connect tcp:127.0.0.1:5760 --battery zeee --env outdoor --sitl 
 | `--interactive` | Tells you which switch to move, and checks each position |
 | `--non-interactive` | No prompts. The switch test and the RC loss test are reported as NOT DONE |
 | `--skip-rc-loss` | Leaves out the transmitter-off test. It is reported as NOT DONE: the run is INCOMPLETE and not a flight sign-off |
-| `--sitl` | Simulator only. The tool sends RC overrides. Refused on a port that is not a loopback endpoint, and refused before the first override unless the vehicle has `SIM_*` parameters and you type PROPS OFF |
+| `--sitl` | Simulator only. The tool sends RC overrides. Refused on a port that is not a loopback endpoint, and refused before the first override unless the vehicle shows the ArduPilot SITL fingerprint (`SIM_SPEEDUP`, `SIM_ENGINE_MUL`, `SIM_GPS1_TYPE` (SIM_GPS_TYPE on older builds), and 20 or more `SIM_*` parameters) and you type PROPS OFF at a terminal |
 | `--props-off` | With `--sitl`: confirms that no propeller is fitted, in place of the typed PROPS OFF |
 | `--out-dir DIR` | Report directory. Default: `./signoffs/` (ignored by git) |
 
@@ -133,15 +133,30 @@ of the run, and the link still alive at the end.
 
 The tool listens only to the autopilot it locked onto (system and component
 ID of the first autopilot heartbeat). Messages from other senders are
-counted in the report and never used. Each check asks for a fresh copy of
+counted in the report and never used. A second autopilot on the link, a
+packet sequence number that repeats or goes back, or a `time_boot_ms` that
+goes back fails the link check. Each check asks for a fresh copy of
 the message it needs. If none arrives within 3 s, or the last autopilot
 heartbeat is older than 3 s, the check FAILS: a copy from earlier in the run
 is never used.
 
+The end of the run is read before it is graded: the tool reads what is
+still on the way, asks for fresh status, reads every safety parameter again
+and waits for an autopilot heartbeat that arrives after the last reading.
+A parameter that changed during the run, even one that changed back, fails.
+
+On an unsigned MAVLink link the system and component IDs are the only
+sender identity, and any device on the link can forge them. The report
+says whether the frames carried a MAVLink 2 signature; the tool holds no
+key and never verifies one. See the threat boundary in
+`verification/VERIFICATION.md`.
+
 A report is a flight sign-off only if `valid_for_flight_signoff` is true in
-the JSON: verdict PASS, every check present and done, the canonical profile
-files, no extra overlay, no simulator. Otherwise the Markdown report starts
-with the reasons, and the JSON lists them in `signoff_blockers`.
+the JSON: verdict PASS, every mandatory check present and done (an empty or
+partial report never is one), an `--interactive` run, the canonical profile
+files, no extra overlay, no simulator (no `--sitl`, and no vehicle with
+`SIM_*` parameters). Otherwise the Markdown report starts with the reasons,
+and the JSON lists them in `signoff_blockers`.
 
 The tool only reads from the vehicle. It does not set parameters and it does
 not arm. The arm switch is tested with the Motor Emergency Stop on, so the

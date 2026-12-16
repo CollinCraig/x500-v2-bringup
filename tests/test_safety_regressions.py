@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from fake_vehicle import CALIBRATED, FakeVehicle, Operator, VirtualClock
+from fake_vehicle import CALIBRATED, SITL_PARAMS, FakeVehicle, Operator, VirtualClock
 from preflight_cli import checks, cli, link, rc
 from preflight_cli.checks import FAIL, PASS, WARN
 from preflight_cli.link import MAV
@@ -22,7 +22,7 @@ from preflight_cli.profiles import load_profile
 
 REPO = Path(__file__).resolve().parent.parent
 PARAMS = REPO / "params"
-SIM_PARAMS = {"SIM_SPEEDUP": 1.0, "SIM_BATT_VOLTAGE": 16.7}
+SIM_PARAMS = SITL_PARAMS  # the SITL fingerprint (Astra P1-9 made two SIM_* names too little)
 LOOPBACK = "tcp:127.0.0.1:5760"
 
 
@@ -245,7 +245,7 @@ def test_p1_7_weakened_profile_base_fails_the_signoff(monkeypatch, tmp_path):
     profile = by_id(data)["profile"]
     assert profile["status"] == FAIL
     assert profile["data"]["weakened"] == [
-        "FS_GCS_TIMEOUT: 120 in x500_v2_base.param, must be at most the canonical 5",
+        "FS_GCS_TIMEOUT: 120 in x500_v2_base.param, must be above 0 and at most the canonical 5",
     ]
 
 

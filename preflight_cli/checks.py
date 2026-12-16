@@ -4,10 +4,11 @@ and returns a CheckResult, so every rule can be unit tested without a vehicle.
 
 from __future__ import annotations
 
+import math
 from dataclasses import asdict, dataclass, field
 from typing import Mapping, Sequence
 
-from .params import ParamDiff
+from .params import ParamDiff, as_int
 
 PASS = "PASS"
 WARN = "WARN"
@@ -62,6 +63,24 @@ SCRIPT_ALIVE_MAX_AGE_S = 3.0
 
 MODE_RTL = 6
 MODE_SMART_RTL = 21
+
+# RC_CHANNELS.rssi with RSSI_TYPE 3: the signal report of the receiver
+# protocol (CRSF link statistics), 1 to 255. 0 means the autopilot has no
+# signal report from a receiver.
+RSSI_NO_SIGNAL = 0
+RC_MIN_CHANNELS = 8
+
+
+def finite(value: object) -> bool:
+    """True for a real number that is not NaN and not infinite. A NaN fails
+    every < and >, so a check that compares without this passes it."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def ekf_threshold_valid(threshold: object) -> bool:
+    """FS_EKF_THRESH must be above 0 (0 switches the EKF check of ArduPilot
+    off) and at most 1."""
+    return finite(threshold) and 0 < threshold <= 1  # type: ignore[operator]
 
 
 @dataclass
@@ -267,6 +286,14 @@ def check_optical_flow(qualities: Sequence[int], message_name: str, min_samples:
 # ---------------------------------------------------------------------------
 
 
+def receiver_frame(chancount: int | None, rssi: int | None) -> bool:
+    """An RC_CHANNELS frame that carries receiver evidence: 8 or more
+    channels and a signal report from the receiver. A channel count alone is
+    not evidence: the autopilot keeps the count of the last receiver frame,
+    and MAVLink RC overrides fill the values without a receiver."""
+    return bool(chancount) and chancount >= RC_MIN_CHANNELS and rssi is not None and rssi > RSSI_NO_SIGNAL  # type: ignore[operator]
+
+
 def rc_input_present(chancount: int | None, channels: Mapping[int, int]) -> bool:
     """A receiver reports its channel count. MAVLink RC overrides (a
     simulator, or a ground station joystick) leave the count at 0 and fill
@@ -295,9 +322,16 @@ def check_rc_link(
             "channel count is 0: the values come from MAVLink RC overrides, not from the receiver. "
             "A flight sign-off needs the receiver"
         )
-    elif chancount < 8:
+    elif chancount < RC_MIN_CHANNELS:
         statuses.append(FAIL)
-        details.append(f"{chancount} channels, need 8")
+        details.append(f"{chancount} channels, need {RC_MIN_CHANNELS}")
+    if chancount and not override and not receiver_frame(max(chancount, RC_MIN_CHANNELS), rssi):
+        statuses.append(FAIL)
+        details.append(
+            f"RSSI {rssi}: no signal report from the receiver (RSSI_TYPE 3 reports the CRSF link). A channel count "
+            "without a receiver signal can be MAVLink RC overrides on a count left over from an earlier receiver frame. "
+            "A flight sign-off needs the receiver"
+        )
     for channel in (1, 2, 4):
         pwm = channels.get(channel)
         if pwm is None or abs(pwm - 1500) > 60:
@@ -338,9 +372,20 @@ def check_ekf(
     if flags is None:
         return CheckResult("ekf", title, FAIL, "no EKF_STATUS_REPORT")
     set_flags = decode_ekf_flags(flags)
-    data = {"flags": flags, "flag_names": set_flags, "variances": dict(variances), "env": env}
+    data = {
+        "flags": flags, "flag_names": set_flags, "env": env,
+        "variances": {name: (value if finite(value) else str(value)) for name, value in variances.items()},
+        "FS_EKF_THRESH": threshold if finite(threshold) else str(threshold),
+    }
     details = []
     statuses = []
+    if not ekf_threshold_valid(threshold):
+        statuses.append(FAIL)
+        details.append(
+            f"FS_EKF_THRESH {threshold} is not above 0 and at most 1: 0 switches the EKF check off. "
+            "The variances are graded against 0.8"
+        )
+        threshold = 0.8
     required = ["attitude", "pos_vert_abs"]
     for name in required:
         if name not in set_flags:
@@ -367,7 +412,10 @@ def check_ekf(
             statuses.append(FAIL)
             details.append("no relative horizontal position from optical flow: check the floor texture and light")
     for name, value in variances.items():
-        if value >= threshold:
+        if not finite(value):
+            statuses.append(FAIL)
+            details.append(f"{name} variance is {value}: not a number, the EKF is not healthy")
+        elif value >= threshold:
             statuses.append(FAIL)
             details.append(f"{name} variance {value:.2f} is at or above FS_EKF_THRESH {threshold:g}")
         elif value >= 0.5:
@@ -442,16 +490,26 @@ def check_fence(params: Mapping[str, float], env: str, breach_status: int | None
     title = "Geofence"
     details = []
     statuses = []
-    enable = int(params.get("FENCE_ENABLE", 0))
-    fence_type = int(params.get("FENCE_TYPE", 0))
-    alt_max = params.get("FENCE_ALT_MAX", 0.0)
-    radius = params.get("FENCE_RADIUS", 0.0)
-    margin = params.get("FENCE_MARGIN", 0.0)
-    rtl_alt = params.get("RTL_ALT_M", 0.0)
+    enable = as_int(params.get("FENCE_ENABLE", 0))
+    fence_type = as_int(params.get("FENCE_TYPE", 0))
+    numbers = {name: params.get(name, 0.0) for name in ("FENCE_ALT_MAX", "FENCE_RADIUS", "FENCE_MARGIN", "RTL_ALT_M", "RNGFND1_MAX")}
+    bad_numbers = [name for name, value in numbers.items() if not finite(value)]
+    if bad_numbers:
+        statuses.append(FAIL)
+        details.append(f"not a number: {', '.join(bad_numbers)}")
+    numbers = {name: (value if finite(value) else 0.0) for name, value in numbers.items()}
+    alt_max = numbers["FENCE_ALT_MAX"]
+    radius = numbers["FENCE_RADIUS"]
+    margin = numbers["FENCE_MARGIN"]
+    rtl_alt = numbers["RTL_ALT_M"]
     data = {
         "FENCE_ENABLE": enable, "FENCE_TYPE": fence_type, "FENCE_ALT_MAX": alt_max,
         "FENCE_RADIUS": radius, "FENCE_MARGIN": margin, "breach_status": breach_status,
     }
+    if fence_type is None:
+        statuses.append(FAIL)
+        details.append(f"FENCE_TYPE {params.get('FENCE_TYPE')} is not a whole number")
+        fence_type = 0
     if enable != 1:
         statuses.append(FAIL)
         details.append("FENCE_ENABLE is not 1")
@@ -472,11 +530,11 @@ def check_fence(params: Mapping[str, float], env: str, breach_status: int | None
         if fence_type & 6:
             statuses.append(FAIL)
             details.append("FENCE_TYPE has circle or polygon bits: these need GPS and block arming indoors")
-        if int(params.get("GPS1_TYPE", 0)) != 0:
+        if as_int(params.get("GPS1_TYPE", 0)) != 0:
             statuses.append(FAIL)
             details.append("GPS1_TYPE is not 0 for the indoor profile")
         # optical flow height limit (RNGFND1_MAX x 0.7 - 1.0 m, at least 1 m)
-        height_limit = max(params.get("RNGFND1_MAX", 0.0) * 0.7 - 1.0, 1.0)
+        height_limit = max(numbers["RNGFND1_MAX"] * 0.7 - 1.0, 1.0)
         if rtl_alt > height_limit:
             statuses.append(FAIL)
             details.append(f"RTL_ALT_M {rtl_alt:g} is above the indoor height limit {height_limit:.1f} m: an RTL would climb into the net")
@@ -505,37 +563,45 @@ def check_failsafes(params: Mapping[str, float], env: str) -> CheckResult:
             details.append(message)
 
     get = lambda name: params.get(name, 0.0)  # noqa: E731
-    need(get("FS_THR_ENABLE") != 0, "FS_THR_ENABLE is 0: no radio failsafe")
-    need(get("FS_GCS_ENABLE") != 0, "FS_GCS_ENABLE is 0: no ground station failsafe")
-    need(get("FS_EKF_ACTION") != 0, "FS_EKF_ACTION is 0: the EKF failsafe only reports")
-    need(get("FS_CRASH_CHECK") == 1, "FS_CRASH_CHECK is not 1")
-    need(get("BATT_FS_LOW_ACT") != 0, "BATT_FS_LOW_ACT is 0: no low battery action")
-    need(get("BATT_FS_CRT_ACT") != 0, "BATT_FS_CRT_ACT is 0: no critical battery action")
+    # flags and actions are whole numbers: NaN or 0.5 is not "on"
+    code = lambda name: as_int(params.get(name, 0.0))  # noqa: E731
+
+    def active(name: str) -> bool:
+        value = code(name)
+        return value is not None and value != 0
+
+    need(active("FS_THR_ENABLE"), "FS_THR_ENABLE is 0 or not a whole number: no radio failsafe")
+    need(active("FS_GCS_ENABLE"), "FS_GCS_ENABLE is 0 or not a whole number: no ground station failsafe")
+    need(active("FS_EKF_ACTION"), "FS_EKF_ACTION is 0 or not a whole number: the EKF failsafe only reports")
+    need(ekf_threshold_valid(params.get("FS_EKF_THRESH", 0.8)), "FS_EKF_THRESH is not above 0 and at most 1: 0 switches the EKF check off")
+    need(code("FS_CRASH_CHECK") == 1, "FS_CRASH_CHECK is not 1")
+    need(active("BATT_FS_LOW_ACT"), "BATT_FS_LOW_ACT is 0 or not a whole number: no low battery action")
+    need(active("BATT_FS_CRT_ACT"), "BATT_FS_CRT_ACT is 0 or not a whole number: no critical battery action")
     need(get("BATT_CAPACITY") > 0, "BATT_CAPACITY is 0")
     need(get("BATT_LOW_VOLT") > get("BATT_CRT_VOLT") > 0, "BATT_LOW_VOLT must be above BATT_CRT_VOLT, both above 0")
     need(get("BATT_LOW_MAH") > get("BATT_CRT_MAH") > 0, "BATT_LOW_MAH must be above BATT_CRT_MAH, both above 0")
     need(get("BATT_ARM_VOLT") > get("BATT_LOW_VOLT"), "BATT_ARM_VOLT must be above BATT_LOW_VOLT")
     capacity = get("BATT_CAPACITY")
-    if capacity > 0:
+    if finite(capacity) and capacity > 0:
         low_pct = 100.0 * get("BATT_LOW_MAH") / capacity
         crt_pct = 100.0 * get("BATT_CRT_MAH") / capacity
         need(abs(low_pct - 20.0) <= 1.0, f"BATT_LOW_MAH is {low_pct:.1f} percent of capacity, expected 20")
         need(abs(crt_pct - 10.0) <= 1.0, f"BATT_CRT_MAH is {crt_pct:.1f} percent of capacity, expected 10")
     if env == "indoor":
-        need(get("FS_THR_ENABLE") == 3, "indoor: FS_THR_ENABLE must be 3 (always land), RTL needs GPS")
-        need(get("BATT_FS_LOW_ACT") == 1, "indoor: BATT_FS_LOW_ACT must be 1 (land), RTL needs GPS")
+        need(code("FS_THR_ENABLE") == 3, "indoor: FS_THR_ENABLE must be 3 (always land), RTL needs GPS")
+        need(code("BATT_FS_LOW_ACT") == 1, "indoor: BATT_FS_LOW_ACT must be 1 (land), RTL needs GPS")
         rtl_positions = [
-            index for index in range(1, 7) if int(get(f"FLTMODE{index}")) in (MODE_RTL, MODE_SMART_RTL)
+            index for index in range(1, 7) if code(f"FLTMODE{index}") in (MODE_RTL, MODE_SMART_RTL)
         ]
         need(not rtl_positions, f"indoor: flight mode position(s) {rtl_positions} select RTL, which needs GPS and climbs")
-    need(get("ARMING_SKIPCHK") == 0, "ARMING_SKIPCHK is not 0: some pre-arm checks are skipped")
-    need(get("SCR_ENABLE") == 1, "SCR_ENABLE is not 1: the Lua safety scripts do not run")
-    need("WDG_ENABLE" in params and get("WDG_ENABLE") == 1, "WDG_ENABLE missing or 0: companion watchdog is not active")
-    need("SBG_ENABLE" in params and get("SBG_ENABLE") == 1, "SBG_ENABLE missing or 0: battery guard is not active")
+    need(code("ARMING_SKIPCHK") == 0, "ARMING_SKIPCHK is not 0: some pre-arm checks are skipped")
+    need(code("SCR_ENABLE") == 1, "SCR_ENABLE is not 1: the Lua safety scripts do not run")
+    need("WDG_ENABLE" in params and code("WDG_ENABLE") == 1, "WDG_ENABLE missing or not 1: companion watchdog is not active")
+    need("SBG_ENABLE" in params and code("SBG_ENABLE") == 1, "SBG_ENABLE missing or not 1: battery guard is not active")
     data = {
         name: params.get(name)
         for name in (
-            "FS_THR_ENABLE", "FS_GCS_ENABLE", "FS_EKF_ACTION", "BATT_FS_LOW_ACT", "BATT_FS_CRT_ACT",
+            "FS_THR_ENABLE", "FS_GCS_ENABLE", "FS_EKF_ACTION", "FS_EKF_THRESH", "BATT_FS_LOW_ACT", "BATT_FS_CRT_ACT",
             "BATT_LOW_VOLT", "BATT_CRT_VOLT", "BATT_LOW_MAH", "BATT_CRT_MAH", "BATT_CAPACITY",
             "WDG_ENABLE", "WDG_TIMEOUT_MS", "SBG_ENABLE", "SBG_CHEM",
         )
@@ -558,6 +624,9 @@ class AliveCounter:
     first: float
     last: float
     age_s: float  # seconds since the last copy, at the time of the check
+    advances: int = 0  # copies whose value was above every earlier value
+    advance_age_s: float | None = None  # seconds since the last such copy, None if it never rose
+    decreases: int = 0  # copies whose value was below the copy before
 
 
 def check_scripts(fault_texts: Sequence[str], counters: Mapping[str, AliveCounter | None]) -> CheckResult:
@@ -578,12 +647,25 @@ def check_scripts(fault_texts: Sequence[str], counters: Mapping[str, AliveCounte
         if counter is None or counter.count == 0:
             statuses.append(FAIL)
             details.append(f"no {name} counter: {script} on the vehicle is missing, stopped, or older than this repository")
-        elif counter.count < 2 or not counter.last > counter.first:
+        elif counter.count < 2 or counter.advances < 1 or counter.advance_age_s is None:
             statuses.append(FAIL)
             details.append(f"{name} did not advance ({counter.count} message(s)): {script} is not running")
-        elif counter.age_s > SCRIPT_ALIVE_MAX_AGE_S:
+        elif not finite(counter.age_s) or counter.age_s > SCRIPT_ALIVE_MAX_AGE_S:
             statuses.append(FAIL)
             details.append(f"{name} stopped {counter.age_s:.1f} s before the end of the run: {script} has stopped")
+        elif counter.advance_age_s > SCRIPT_ALIVE_MAX_AGE_S:
+            # still sent, but the value no longer rises: 1, 2, 2, 2, ... is a
+            # script whose loop is stuck, or a copy that is not the script
+            statuses.append(FAIL)
+            details.append(
+                f"{name} froze at {counter.last:g}: no rise for {counter.advance_age_s:.1f} s before the end of the run "
+                f"({counter.count} message(s)): {script} is stuck"
+            )
+        elif counter.decreases:
+            statuses.append(FAIL)
+            details.append(
+                f"{name} went backwards {counter.decreases} time(s): {script} restarted, or a second sender uses the name"
+            )
     data = {
         "faults": distinct[:20],
         "counters": {
@@ -602,11 +684,15 @@ def check_scripts(fault_texts: Sequence[str], counters: Mapping[str, AliveCounte
     )
 
 
-def check_battery(voltage: float | None, params: Mapping[str, float], cells: int = 4) -> CheckResult:
+def check_battery(voltage: float | None, params: Mapping[str, float], cells: int | None = 4) -> CheckResult:
     title = "Battery voltage (SYS_STATUS)"
-    if voltage is None or voltage <= 0:
+    if voltage is None or not finite(voltage) or voltage <= 0:
         return CheckResult("battery", title, FAIL, "no battery voltage", ["check the PM02 V3 cable on POWER1 and BATT_MONITOR 4"])
+    if cells is None or cells < 1:
+        return CheckResult("battery", title, FAIL, f"{voltage:.2f} V, cell count unknown", ["SBG_CELLS is not a whole number of 1 or more"])
     arm_volt = params.get("BATT_ARM_VOLT", 0.0)
+    if not finite(arm_volt):
+        return CheckResult("battery", title, FAIL, f"{voltage:.2f} V", [f"BATT_ARM_VOLT is {arm_volt}: not a number"])
     full = 4.2 * cells
     data = {"voltage": round(voltage, 2), "per_cell": round(voltage / cells, 3), "BATT_ARM_VOLT": arm_volt}
     summary = f"{voltage:.2f} V ({voltage / cells:.2f} V per cell)"

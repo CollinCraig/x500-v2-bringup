@@ -1,8 +1,9 @@
 """MAVLink connection wrapper with a simple blocking message pump.
 
 The preflight tool is a listener. Through this class it only ever sends:
-heartbeats, parameter read requests, message interval and message requests
-and the "run pre-arm checks" command. The one exception is --sitl mode: the
+heartbeats, parameter read requests (the full list, and single names at the
+end of the run), message interval and message requests and the "run
+pre-arm checks" command. The one exception is --sitl mode: the
 tool then also sends RC overrides, and the CLI refuses that mode unless the
 endpoint is a loopback one, the vehicle has SIM_* parameters and the
 operator confirmed that the propellers are off.
@@ -11,7 +12,18 @@ Only the autopilot is listened to. The first HEARTBEAT from an autopilot
 (component 1, not a ground station, companion or other peripheral) locks
 the link onto that system and component ID. Every message from any other
 sender (a companion computer, a second vehicle, another ground station) is
-dropped and counted in `foreign`.
+dropped and counted in `foreign`; a second autopilot is also counted in
+`other_autopilots`.
+
+Threat boundary: on an unsigned MAVLink link the system and component IDs
+of a frame are its only sender identity, and any device on the link can
+forge them. The lock therefore stops a careless second sender, not a
+deliberate one. For the locked sender the link also counts packet sequence
+rewinds (a duplicate or older sequence number: a second sender with the
+same IDs, a routing loop, or a reboot) and time_boot_ms regressions, and it
+records whether the frames carry a MAVLink 2 signature. It holds no signing
+key, so a signature is reported, never verified. Only MAVLink 2 signing
+with a key on both ends authenticates the sender.
 
 Every stored message carries its receive time. `age()`, `fresh()` and
 `request_fresh()` let a check refuse a cached copy from a link that has gone
@@ -138,7 +150,22 @@ class MavLink:
         self.named_count: dict[str, int] = {}
         self.autopilot: tuple[int, int] | None = None  # (system, component) the link is locked onto
         self.foreign: Counter = Counter()  # (system, component) -> messages dropped after the lock
+        self.other_autopilots: Counter = Counter()  # (system, component) -> autopilot heartbeats from another sender
         self.dropped_before_lock = 0
+        # sender checks of the locked autopilot (see the threat boundary above)
+        self._ap_seq: int | None = None
+        self.seq_rewinds = 0  # duplicate or older packet sequence numbers
+        self.seq_lost = 0  # packets missing from the sequence (loss on the link)
+        self._boot_ms: dict[str, int] = {}
+        self.time_regressions: Counter = Counter()  # message type -> time_boot_ms went backwards
+        self.signed_frames = 0  # frames with a MAVLink 2 signature (not verified: no key)
+        self.unsigned_frames = 0
+        # every PARAM_VALUE of the autopilot, in receive order: (rx_seq, name, value)
+        self.param_history: list[tuple[int, str, float]] = []
+        self.params_complete_seq: int | None = None  # rx_seq when the full download completed
+        self.named_max: dict[str, float] = {}
+        self.named_advances: Counter = Counter()  # name -> copies above every earlier value
+        self.named_decreases: Counter = Counter()  # name -> copies below the copy before
         self.rc_override_values: dict[int, int] | None = None
         self._last_rc = 0.0
         self.listeners: list[Callable[[object], None]] = []
@@ -184,8 +211,67 @@ class MavLink:
             return True
         if source != self.autopilot:
             self.foreign[source] += 1
+            if is_autopilot_heartbeat(msg):
+                self.other_autopilots[source] += 1
             return False
         return True
+
+    def _sender_checks(self, msg, mtype: str) -> None:
+        """Sequence, time stamp and signature of a frame of the locked autopilot."""
+        try:
+            seq = msg.get_seq()
+        except AttributeError:
+            seq = None
+        if isinstance(seq, int):
+            if self._ap_seq is not None:
+                delta = (seq - self._ap_seq) % 256
+                if delta == 0 or delta > 128:
+                    self.seq_rewinds += 1
+                elif delta > 1:
+                    self.seq_lost += delta - 1
+            self._ap_seq = seq
+        boot_ms = getattr(msg, "time_boot_ms", None)
+        if isinstance(boot_ms, int):
+            previous = self._boot_ms.get(mtype)
+            if previous is not None and boot_ms < previous:
+                self.time_regressions[mtype] += 1
+            self._boot_ms[mtype] = boot_ms
+        signed = getattr(msg, "get_signed", None)
+        if callable(signed) and signed():
+            self.signed_frames += 1
+        else:
+            self.unsigned_frames += 1
+
+    def sender_anomalies(self) -> list[str]:
+        """What the sender checks found, in words. Empty when nothing was seen."""
+        found = []
+        if self.seq_rewinds:
+            found.append(
+                f"{self.seq_rewinds} packet(s) of autopilot {self.autopilot} repeated or went back in the sequence: "
+                "a second sender with the same system and component ID, a routing loop, or a reboot"
+            )
+        if self.time_regressions:
+            types = ", ".join(f"{name} ({count})" for name, count in sorted(self.time_regressions.items()))
+            found.append(f"time_boot_ms went backwards in {types}: an autopilot reboot or a forged frame")
+        if self.other_autopilots:
+            others = ", ".join(f"{s}/{c} ({n})" for (s, c), n in sorted(self.other_autopilots.items()))
+            found.append(f"another autopilot is on the link: {others}. The lock may be on the wrong vehicle")
+        return found
+
+    def security_summary(self) -> dict:
+        total = self.signed_frames + self.unsigned_frames
+        return {
+            "autopilot": list(self.autopilot) if self.autopilot else None,
+            "frames": total,
+            "signed_frames": self.signed_frames,
+            "unsigned_frames": self.unsigned_frames,
+            "signing_active": total > 0 and self.unsigned_frames == 0,
+            "signatures_verified": False,
+            "seq_rewinds": self.seq_rewinds,
+            "seq_lost": self.seq_lost,
+            "time_regressions": dict(sorted(self.time_regressions.items())),
+            "other_autopilots": {f"{s}/{c}": n for (s, c), n in sorted(self.other_autopilots.items())},
+        }
 
     def _handle(self, msg) -> None:
         mtype = msg.get_type()
@@ -194,6 +280,7 @@ class MavLink:
         if not self._accept(msg):
             return
         now = time.time()
+        self._sender_checks(msg, mtype)
         self.rx_seq += 1
         self.last[mtype] = msg
         self.last_time[mtype] = now
@@ -215,15 +302,28 @@ class MavLink:
         elif mtype == "PARAM_VALUE":
             self.params[msg.param_id] = msg.param_value
             self.param_count = msg.param_count
+            self.param_history.append((self.rx_seq, msg.param_id, msg.param_value))
         elif mtype == "NAMED_VALUE_FLOAT":
             name = msg.name.rstrip(chr(0))
-            self.named[name] = msg.value
-            self.named_first.setdefault(name, (now, msg.value))
+            value = msg.value
+            previous = self.named.get(name)
+            if previous is not None and value < previous:
+                self.named_decreases[name] += 1
+            if name not in self.named_max:
+                self.named_max[name] = value
+            elif value > self.named_max[name]:
+                # a rise above every earlier value: the counter advanced
+                self.named_max[name] = value
+                self.named_advances[name] += 1
+                self.last_time["NAMED_RISE:" + name] = now
+            self.named[name] = value
+            self.named_first.setdefault(name, (now, value))
             self.named_count[name] = self.named_count.get(name, 0) + 1
             self.last_time["NAMED:" + name] = now
         elif mtype == "HEARTBEAT" and is_autopilot_heartbeat(msg):
             self.last["AP_HEARTBEAT"] = msg
             self.last_time["AP_HEARTBEAT"] = now
+            self.last_seq["AP_HEARTBEAT"] = self.rx_seq
         for listener in self.listeners:
             listener(msg)
 
@@ -317,6 +417,15 @@ class MavLink:
     def wait_heartbeat(self, timeout: float = 30.0) -> None:
         self.wait(lambda: self.last.get("AP_HEARTBEAT"), timeout, "autopilot heartbeat")
 
+    def heartbeat_after(self, seq: int, timeout: float) -> bool:
+        """True once an autopilot heartbeat arrives after receive position
+        `seq`. A heartbeat that was already read does not count."""
+        try:
+            self.wait(lambda: self.last_seq.get("AP_HEARTBEAT", 0) > seq, timeout, "autopilot heartbeat")
+            return True
+        except LinkTimeout:
+            return False
+
     # -- read-only requests ---------------------------------------------------
 
     def get_param(self, name: str, timeout: float = 3.0, retries: int = 3) -> float | None:
@@ -353,7 +462,42 @@ class MavLink:
                 last_progress = time.time()
         if self.param_count is None or len(self.params) < self.param_count:
             raise LinkError(f"parameter download incomplete: {len(self.params)} of {self.param_count}")
+        self.params_complete_seq = self.rx_seq
         return dict(self.params)
+
+    def reread_params(self, names: Iterable[str], timeout: float = 15.0, chunk: int = 20) -> dict[str, float]:
+        """Ask the autopilot for each named parameter again (PARAM_REQUEST_READ)
+        and return {name: value} of the answers that arrived after the
+        request. An answer to a request sent now is proof that the autopilot
+        is still there: a copy queued on the link before cannot be one.
+        Names without an answer within `timeout` are missing from the result."""
+        wanted = list(dict.fromkeys(names))
+        answers: dict[str, float] = {}
+        asked: set[str] = set()
+
+        def listener(msg) -> None:
+            if msg.get_type() == "PARAM_VALUE" and msg.param_id in asked:
+                answers[msg.param_id] = msg.param_value
+
+        self.listeners.append(listener)
+        try:
+            deadline = time.time() + timeout
+            while time.time() < deadline:
+                missing = [name for name in wanted if name not in answers]
+                if not missing:
+                    break
+                batch = missing[:chunk]
+                for name in batch:
+                    asked.add(name)
+                    self.conn.mav.param_request_read_send(
+                        self.target_system, self.target_component, name.encode("ascii"), -1
+                    )
+                batch_deadline = min(deadline, time.time() + 1.0)
+                while time.time() < batch_deadline and any(name not in answers for name in batch):
+                    self.pump(0.02)
+        finally:
+            self.listeners.remove(listener)
+        return answers
 
     def request_message(self, msg_id: int) -> None:
         self.conn.mav.command_long_send(

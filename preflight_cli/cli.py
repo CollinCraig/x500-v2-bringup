@@ -10,8 +10,9 @@ Exit codes: 0 PASS, 1 FAIL, 2 INCOMPLETE (a required step was not done), 3 usage
 (also: --sitl refused because the vehicle is not a simulator or the propellers were not confirmed off).
 
 A report is a flight sign-off only if `valid_for_flight_signoff` is true: verdict
-PASS, every required check present and done, the canonical profile files of
-params/, no extra overlay and no simulator.
+PASS, every required check present and passed, an interactive run, the
+canonical profile files of params/, no extra overlay, no simulator and no
+SIM_* parameter on the vehicle.
 """
 
 from __future__ import annotations
@@ -19,16 +20,19 @@ from __future__ import annotations
 import argparse
 import sys
 import time
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Callable, Sequence
 
 from . import __version__, checks, rc
 from .checks import FAIL, PASS, SKIP, WARN, CheckResult
-from .integrity import check_profile_integrity, profile_overrides
-from .link import FRESH_TIMEOUT_S, MAV, MAX_HEARTBEAT_AGE_S, LinkError, LinkTimeout, MavLink, is_loopback
-from .params import ParamDiff, default_metadata_path, diff_profile, script_params_from_dir
+from .integrity import SAFETY_RULES, check_profile_integrity, profile_overrides
+from .link import (
+    FRESH_TIMEOUT_S, MAV, MAX_HEARTBEAT_AGE_S, LinkError, LinkTimeout, MavLink, is_autopilot_heartbeat, is_loopback,
+)
+from .params import ParamDiff, as_int, default_metadata_path, diff_profile, script_params_from_dir
 from .profiles import BATTERY_FILES, ENV_FILES, Profile, load_profile
-from .report import RunInfo, write_reports
+from .report import MANDATORY_CHECKS, RunInfo, write_reports
 
 STREAM_MESSAGES = {
     "SYS_STATUS": (MAV.MAVLINK_MSG_ID_SYS_STATUS, 2),
@@ -44,12 +48,38 @@ PROPS_OFF_PHRASE = "PROPS OFF"
 
 RC_LOSS_TITLE = "RC loss detection (transmitter off)"
 
-# Every check that a flight sign-off needs. A report without one of them, or
-# with one of them NOT DONE, is not a flight sign-off.
-REQUIRED_CHECKS = [
-    "profile", "firmware", "params", "calibration", "mtf_range", "mtf_flow", "rc_link", "rc_switches", "rc_loss",
-    "ekf", "prearm", "fence", "failsafes", "scripts", "battery", "params_final", "link",
-]
+# Every check that a flight sign-off needs (report.MANDATORY_CHECKS). A
+# report without one of them, or with one of them FAIL or NOT DONE, is not a
+# flight sign-off.
+REQUIRED_CHECKS = list(MANDATORY_CHECKS)
+
+# --sitl needs a genuine ArduPilot SITL parameter table, not one SIM_* name
+# that any table could carry: these names, one of the GPS type names, and at
+# least SITL_MIN_SIM_PARAMS SIM_* parameters (a SITL build has hundreds).
+SITL_FINGERPRINT = ("SIM_SPEEDUP", "SIM_ENGINE_MUL")
+SITL_GPS_TYPE_NAMES = ("SIM_GPS1_TYPE", "SIM_GPS_TYPE")
+SITL_MIN_SIM_PARAMS = 20
+
+# After the arm switch moves (emergency stop on): at least this many autopilot
+# heartbeats that arrived after the move, none of them armed.
+ARM_CHECK_HEARTBEATS = 2
+ARM_CHECK_MIN_S = 2.0
+ARM_CHECK_TIMEOUT_S = 4.0
+
+# End of the run: read what is still queued or on the way for this long
+# before the end-of-run readings, then wait this long for a heartbeat that
+# arrives after the last reading.
+FINAL_DRAIN_S = 1.0
+FINAL_HEARTBEAT_TIMEOUT_S = MAX_HEARTBEAT_AGE_S + 1.0
+
+# Read again from the autopilot at the end of the run, besides every script
+# parameter and every RCn_OPTION: a change without a PARAM_VALUE broadcast is
+# found, and the answers prove that the autopilot answers requests sent at
+# the end of the run.
+FINAL_REREAD_EXTRA = (
+    "GPS1_TYPE", "RNGFND1_MAX", "RTL_ALT_M", "RSSI_TYPE", "RC_OPTIONS", "RC_PROTOCOLS", "BATT_MONITOR",
+    "SERIAL5_PROTOCOL", "FS_EKF_THRESH",
+)
 
 
 class Ui:
@@ -63,6 +93,12 @@ class Ui:
             return input(prompt)
         except EOFError:  # no terminal: nobody confirmed anything
             return ""
+
+    def is_tty(self) -> bool:
+        """True when a person can type the answers: standard input is a
+        terminal. A PROPS OFF piped into the tool proves nothing."""
+        stdin = sys.stdin
+        return stdin is not None and stdin.isatty()
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -136,18 +172,37 @@ def stale_result(check_id: str, title: str, link: MavLink, mtype: str) -> CheckR
     )
 
 
+def sim_params(vehicle_params: dict) -> list[str]:
+    return sorted(name for name in vehicle_params if name.startswith("SIM_"))
+
+
 def sitl_refusal(vehicle_params: dict, ui: Ui, args) -> str | None:
     """--sitl drives the arm and mode switches. Before the first RC override
-    the vehicle must prove that it is a simulator, and the operator must
-    confirm that no propeller is fitted. Returns the reason for a refusal."""
-    if not any(name.startswith("SIM_") for name in vehicle_params):
+    the vehicle must prove that it is a simulator (the SITL fingerprint), and
+    the operator must confirm that no propeller is fitted: --props-off, or
+    PROPS OFF typed at a terminal. Returns the reason for a refusal."""
+    sim = sim_params(vehicle_params)
+    if not sim:
         return (
             "--sitl refused: the vehicle has no SIM_* parameters, so it is not a simulator. "
             "No RC override was sent. A real autopilot behind MAVProxy or mavlink-router looks "
             "the same on a loopback port."
         )
+    missing = [name for name in SITL_FINGERPRINT if name not in vehicle_params]
+    if not any(name in vehicle_params for name in SITL_GPS_TYPE_NAMES):
+        missing.append(" or ".join(SITL_GPS_TYPE_NAMES))
+    if missing or len(sim) < SITL_MIN_SIM_PARAMS:
+        return (
+            f"--sitl refused: the vehicle does not look like ArduPilot SITL ({len(sim)} SIM_* parameter(s), "
+            f"need {SITL_MIN_SIM_PARAMS} or more; missing: {', '.join(missing) or 'none'}). No RC override was sent."
+        )
     if args.props_off:
         return None
+    if not ui.is_tty():
+        return (
+            "--sitl refused: standard input is not a terminal, so a typed PROPS OFF cannot come from a person. "
+            "Use --props-off. No RC override was sent."
+        )
     answer = ui.ask(
         f"--sitl sends RC overrides, including the arm switch. Propellers must be OFF. Type {PROPS_OFF_PHRASE} to continue: "
     )
@@ -243,6 +298,47 @@ def wait_for_step(link: MavLink, step: rc.SwitchStep, timeout: float, hold_s: fl
     return False, pwm
 
 
+def verify_not_armed(link: MavLink) -> list[str]:
+    """After the arm switch moved with the emergency stop on: the vehicle is
+    proven disarmed only by autopilot heartbeats that arrived after the move,
+    at least ARM_CHECK_HEARTBEATS of them, none armed. Missed heartbeats are
+    not "not armed"."""
+    beats: list[bool] = []
+
+    def listener(msg) -> None:
+        if msg.get_type() == "HEARTBEAT" and is_autopilot_heartbeat(msg):
+            beats.append(bool(msg.base_mode & MAV.MAV_MODE_FLAG_SAFETY_ARMED))
+
+    link.listeners.append(listener)
+    try:
+        start = time.time()
+        while time.time() - start < ARM_CHECK_TIMEOUT_S:
+            link.pump(0.05)
+            if any(beats) or (len(beats) >= ARM_CHECK_HEARTBEATS and time.time() - start >= ARM_CHECK_MIN_S):
+                break
+    finally:
+        link.listeners.remove(listener)
+    if any(beats) or link.armed():
+        return ["the vehicle ARMED with the emergency stop on. Disarm now"]
+    if len(beats) < ARM_CHECK_HEARTBEATS:
+        return [
+            f"armed state not proven: {len(beats)} autopilot heartbeat(s) in {ARM_CHECK_TIMEOUT_S:g} s after the arm "
+            f"switch moved, need {ARM_CHECK_HEARTBEATS}"
+        ]
+    return []
+
+
+def interlock_on(link: MavLink, channel: int, timeout: float = 1.0) -> bool:
+    """The emergency stop channel reads STOP (high) in an RC_CHANNELS frame
+    that arrived after this call. No fresh frame: not proven."""
+    since = link.last_seq.get("RC_CHANNELS", 0)
+    try:
+        link.wait(lambda: link.last_seq.get("RC_CHANNELS", 0) > since, timeout, "fresh RC_CHANNELS")
+    except LinkTimeout:
+        return False
+    return link.alive() and rc.aux_position(channel_pwm(link, channel)) == "high"
+
+
 def run_switch_steps(
     link: MavLink,
     mapping: rc.RcMapping,
@@ -251,92 +347,173 @@ def run_switch_steps(
     step_timeout: float,
 ) -> list[rc.StepResult]:
     """mode: "interactive" (operator moves the switches) or "sitl" (the tool
-    sends RC overrides to a loopback simulator)."""
+    sends RC overrides to a loopback simulator).
+
+    The arm step runs only after the Motor Emergency Stop step passed, and
+    only while the stop channel still reads STOP. Otherwise the arm switch is
+    never moved (no prompt, no override): the arm test is aborted and only
+    the steps that put switches back run. A heartbeat that shows the vehicle
+    armed at any time of the switch test fails it."""
     plan = rc.build_switch_plan(mapping)
     results: list[rc.StepResult] = []
-    if mode == "sitl":
-        link.rc_override_values = rc.sitl_baseline_channels(mapping)
-        link.pump(1.0)
-    for step in plan:
-        text_index = len(link.statustexts)
-        if mode == "interactive":
-            ui.say(f"  -> {step.prompt}")
-        else:
-            link.rc_override_values[step.channel] = step.target_pwm()  # type: ignore[index]
-        reached, pwm = wait_for_step(link, step, step_timeout if mode == "interactive" else 5.0)
-        failures: list[str] = []
-        warnings: list[str] = []
-        if reached and step.expect_text:
-            try:
-                link.wait_text(step.expect_text, 4.0, start=text_index)
-            except LinkTimeout:
-                failures.append(f"no STATUSTEXT {step.expect_text!r}")
-        if reached and step.expect_mode is not None:
-            try:
-                link.wait(lambda: link.mode() == step.expect_mode, 3.0, "mode change")
-            except LinkTimeout:
-                name = rc.COPTER_MODE_NAMES.get(step.expect_mode, step.expect_mode)
-                message = f"the vehicle did not enter {name} (mode is {link.mode()})"
-                if mode == "sitl":
-                    failures.append(message)
-                else:
-                    warnings.append(message + ": normal on a bench without a position estimate")
-        if reached and step.expect_not_armed:
-            link.pump(2.0)
-            if link.armed():
-                failures.append("the vehicle ARMED with the emergency stop on. Disarm now")
-        result = rc.grade_step(step, reached, pwm, failures)
-        if result.status == "PASS" and warnings:
-            result = rc.StepResult(step, "WARN", pwm, result.detail + "; " + "; ".join(warnings))
-        results.append(result)
-        if mode == "interactive":
-            ui.say(f"     {result.status}: {result.detail}")
-    if mode == "sitl":
-        link.rc_override_values = rc.sitl_baseline_channels(mapping)
-        link.pump(0.5)
+    interlock_passed = False
+    interlock_channel: int | None = None
+    armed_during: list[str] = []
+    current = {"key": ""}
+
+    def watch_armed(msg) -> None:
+        if (
+            msg.get_type() == "HEARTBEAT" and is_autopilot_heartbeat(msg)
+            and msg.base_mode & MAV.MAV_MODE_FLAG_SAFETY_ARMED
+        ):
+            armed_during.append(current["key"])
+
+    link.listeners.append(watch_armed)
+    try:
+        if mode == "sitl":
+            link.rc_override_values = rc.sitl_baseline_channels(mapping)
+            link.pump(1.0)
+        for step in plan:
+            current["key"] = step.key
+            if step.needs_interlock and not (
+                interlock_passed and interlock_channel is not None and interlock_on(link, interlock_channel)
+            ):
+                reason = (
+                    "the Motor Emergency Stop was not proven ON" if not interlock_passed
+                    else "the Motor Emergency Stop no longer reads STOP"
+                )
+                result = rc.StepResult(
+                    step, FAIL, None,
+                    f"not run: {reason}. The arm test was aborted and the arm switch was not moved, so the vehicle cannot arm",
+                    ran=False,
+                )
+                results.append(result)
+                if mode == "interactive":
+                    ui.say(f"     ABORT: {reason}. Do NOT move the arm switch. Leave it at DISARM")
+                continue
+            text_index = len(link.statustexts)
+            if mode == "interactive":
+                ui.say(f"  -> {step.prompt}")
+            else:
+                link.rc_override_values[step.channel] = step.target_pwm()  # type: ignore[index]
+            reached, pwm = wait_for_step(link, step, step_timeout if mode == "interactive" else 5.0)
+            failures: list[str] = []
+            warnings: list[str] = []
+            if reached and step.expect_text:
+                try:
+                    link.wait_text(step.expect_text, 4.0, start=text_index)
+                except LinkTimeout:
+                    failures.append(f"no STATUSTEXT {step.expect_text!r}")
+            if reached and step.expect_mode is not None:
+                try:
+                    link.wait(lambda: link.alive() and link.mode() == step.expect_mode, 3.0, "mode change")
+                except LinkTimeout:
+                    name = rc.COPTER_MODE_NAMES.get(step.expect_mode, step.expect_mode)
+                    message = f"the vehicle did not enter {name} (mode is {link.mode()})"
+                    if mode == "sitl":
+                        failures.append(message)
+                    elif step.expect_mode not in rc.MODES_NEEDING_POSITION:
+                        failures.append(message + f": {name} needs no position, the autopilot must accept it")
+                    else:
+                        warnings.append(message + ": normal on a bench without a position estimate")
+            if reached and step.expect_not_armed:
+                failures += verify_not_armed(link)
+            result = rc.grade_step(step, reached, pwm, failures)
+            if result.status == PASS and warnings:
+                result = rc.StepResult(step, WARN, pwm, result.detail + "; " + "; ".join(warnings))
+            if step.interlock:
+                interlock_passed = result.status in (PASS, WARN)
+                interlock_channel = step.channel
+            results.append(result)
+            if mode == "interactive":
+                ui.say(f"     {result.status}: {result.detail}")
+        if mode == "sitl":
+            link.rc_override_values = rc.sitl_baseline_channels(mapping)
+            link.pump(0.5)
+    finally:
+        link.listeners.remove(watch_armed)
+    if armed_during:
+        keys = ", ".join(dict.fromkeys(armed_during))
+        results = [
+            r if r.step.key not in armed_during else rc.StepResult(
+                r.step, FAIL, r.pwm, f"{r.detail}; the vehicle reported ARMED during this step", ran=r.ran,
+            )
+            for r in results
+        ]
+        if not any(r.status == FAIL and "ARMED" in r.detail for r in results):
+            results[-1] = rc.StepResult(results[-1].step, FAIL, results[-1].pwm, f"the vehicle reported ARMED ({keys})")
     return results
 
 
 def step_rc_loss(link: MavLink, mode: str, ui: Ui, timeout: float) -> CheckResult:
     """Transmitter off: the autopilot must see the RC link go away, and come
     back. A CRSF receiver stops sending channel frames when the link is lost.
-    A receiver that holds the last values hides the loss from the autopilot."""
-    title = RC_LOSS_TITLE
+    A receiver that holds the last values hides the loss from the autopilot.
 
-    def rc_health() -> bool | None:
-        """RC health bit of a fresh SYS_STATUS, None while the link is silent."""
-        status = link.fresh("SYS_STATUS")
-        if status is None:
-            return None
-        return bool(status.onboard_control_sensors_health & checks.SYS_STATUS_RC)
+    Only messages that arrive after each transition count: a SYS_STATUS
+    copy from before the transmitter went off is never taken for the loss.
+    On a real vehicle the return must also come from the receiver: an
+    RC_CHANNELS frame with 8 or more channels and a receiver signal report
+    (RC overrides carry neither)."""
+    title = RC_LOSS_TITLE
+    wait_s = timeout if mode == "interactive" else 15.0
+    need_receiver = mode != "sitl"
+    seen = {"phase": "", "lost": False, "back": False, "receiver": False}
+
+    def listener(msg) -> None:
+        mtype = msg.get_type()
+        if seen["phase"] == "off" and mtype == "SYS_STATUS":
+            if not msg.onboard_control_sensors_health & checks.SYS_STATUS_RC:
+                seen["lost"] = True
+        elif seen["phase"] == "on":
+            if mtype == "SYS_STATUS" and msg.onboard_control_sensors_health & checks.SYS_STATUS_RC:
+                seen["back"] = True
+            elif mtype == "RC_CHANNELS" and checks.receiver_frame(msg.chancount, msg.rssi):
+                seen["receiver"] = True
 
     saved = link.rc_override_values
-    if mode == "interactive":
-        ui.say("  -> Switch the transmitter OFF")
-    else:
-        link.rc_override_values = None
+    link.listeners.append(listener)
     try:
-        link.wait(lambda: rc_health() is False, timeout if mode == "interactive" else 15.0, "RC loss")
-        lost = True
-    except LinkTimeout:
-        lost = False
-    if mode == "interactive":
-        ui.say("     " + ("RC loss seen" if lost else "RC loss NOT seen"))
-        ui.say("  -> Switch the transmitter ON")
-    else:
-        link.rc_override_values = saved
-    try:
-        link.wait(lambda: rc_health() is True, timeout if mode == "interactive" else 15.0, "RC back")
-        back = True
-    except LinkTimeout:
-        back = False
+        seen["phase"] = "off"
+        if mode == "interactive":
+            ui.say("  -> Switch the transmitter OFF")
+        else:
+            link.rc_override_values = None
+        try:
+            link.wait(lambda: seen["lost"], wait_s, "RC loss")
+        except LinkTimeout:
+            pass
+        lost = seen["lost"]
+        seen["phase"] = "on"
+        if mode == "interactive":
+            ui.say("     " + ("RC loss seen" if lost else "RC loss NOT seen"))
+            ui.say("  -> Switch the transmitter ON")
+        else:
+            link.rc_override_values = saved
+        try:
+            link.wait(lambda: seen["back"] and (seen["receiver"] or not need_receiver), wait_s, "RC back")
+        except LinkTimeout:
+            pass
+    finally:
+        link.listeners.remove(listener)
     if not lost:
         return CheckResult(
             "rc_loss", title, FAIL, "the autopilot still saw RC input with the transmitter off",
-            ["the receiver must stop its output on link loss: CRSF does, a PWM receiver needs failsafe No Pulses (docs/05)"],
+            [
+                "the receiver must stop its output on link loss: CRSF does, a PWM receiver needs failsafe No Pulses (docs/05)",
+                "only a SYS_STATUS that arrived after the transmitter was switched off counts",
+            ],
         )
-    if not back:
+    if not seen["back"]:
         return CheckResult("rc_loss", title, FAIL, "RC input did not come back")
+    if need_receiver and not seen["receiver"]:
+        return CheckResult(
+            "rc_loss", title, FAIL, "RC came back without receiver evidence",
+            [
+                "no RC_CHANNELS frame with 8 or more channels and a receiver signal report after the transmitter "
+                "was switched on: the input may be MAVLink RC overrides, not the receiver",
+            ],
+        )
     return CheckResult("rc_loss", title, PASS, "RC loss detected and recovered")
 
 
@@ -389,6 +566,13 @@ def step_rc(link: MavLink, vehicle_params: dict, mode: str, ui: Ui, args) -> lis
     if mode == "interactive":
         ui.say("")
         ui.say("RC switch test. The arm switch is tested with the Motor Emergency Stop ON.")
+        if not ui.is_tty():
+            results.append(CheckResult(
+                "rc_switches", title, SKIP, "standard input is not a terminal: PROPS OFF must be typed by the operator",
+                data=data,
+            ))
+            results.append(rc_loss_not_run("the propellers were not confirmed off at a terminal"))
+            return results
         answer = ui.ask(f"Propellers must be OFF. Type {PROPS_OFF_PHRASE} to continue: ")
         if answer.strip().upper() != PROPS_OFF_PHRASE:
             results.append(CheckResult("rc_switches", title, SKIP, "operator did not confirm that the propellers are off", data=data))
@@ -403,8 +587,15 @@ def step_rc(link: MavLink, vehicle_params: dict, mode: str, ui: Ui, args) -> lis
     ]
     passed = sum(1 for r in graded if r.status in (PASS, WARN))
     details = [f"{r.step.key}: {r.status}: {r.detail}" for r in step_results if r.status != PASS]
-    results.append(CheckResult("rc_switches", title, status, f"{passed} of {len(graded)} switch positions verified", details, data))
-    if args.skip_rc_loss:
+    aborted = [r.step.key for r in step_results if not r.ran]
+    data["aborted"] = aborted
+    summary = f"{passed} of {len(graded)} switch positions verified"
+    if aborted:
+        summary += ", arm test ABORTED (emergency stop not proven ON)"
+    results.append(CheckResult("rc_switches", title, status, summary, details, data))
+    if aborted:
+        results.append(rc_loss_not_run("the switch test was aborted before the arm step"))
+    elif args.skip_rc_loss:
         results.append(CheckResult(
             "rc_loss", RC_LOSS_TITLE, SKIP, "not run: --skip-rc-loss",
             ["the transmitter-off failsafe test was skipped on request: run it before a flight sign-off"],
@@ -431,6 +622,8 @@ def step_ekf(link: MavLink, env: str, threshold: float, settle: float, allow_no_
 
     deadline = time.time() + settle
     result = evaluate()
+    if not checks.ekf_threshold_valid(threshold):
+        return result  # FS_EKF_THRESH switches the EKF check off: waiting does not fix that
     while result.status == FAIL and time.time() < deadline:
         link.pump(1.0)
         result = evaluate()
@@ -458,20 +651,71 @@ def step_prearm(link: MavLink, listen_s: float = 6.0, cycles: int = 2) -> CheckR
     )
 
 
-def step_fence(link: MavLink, params: dict, env: str) -> CheckResult:
+@dataclass
+class FinalEvidence:
+    """What the end of the run read. Every end-of-run grade is taken from the
+    link state after this was collected, and nothing is read once the grading
+    starts: a message that is still on the way is read first, then graded."""
+
+    drain_seq: int  # receive position when the drain began
+    reread_wanted: list[str] = field(default_factory=list)
+    reread: dict[str, float] = field(default_factory=dict)  # answers to PARAM_REQUEST_READ sent after the drain
+    final_status_seq: int | None = None  # receive position of the SYS_STATUS that answered the last request
+    heartbeat_after: bool = False  # an autopilot heartbeat arrived after the last reading
+
+    @property
+    def reread_missing(self) -> list[str]:
+        return [name for name in self.reread_wanted if name not in self.reread]
+
+
+def final_reread_names(vehicle_params: dict, script_names: Sequence[str]) -> list[str]:
+    """Safety settings that the end of the run reads again from the autopilot."""
+    names = set(SAFETY_RULES) | set(script_names) | set(FINAL_REREAD_EXTRA) | {f"RC{n}_OPTION" for n in range(1, 17)}
+    return sorted(name for name in names if name in vehicle_params)
+
+
+def collect_final_evidence(link: MavLink, reread_names: Sequence[str]) -> FinalEvidence:
+    """1. Drain: read what is still queued or on the way (a late script fault,
+    a sagging pack, a parameter change). 2. Ask for fresh FENCE_STATUS and
+    SYS_STATUS. 3. Read every safety setting again: the answers can only come
+    from an autopilot that is still there. 4. A last SYS_STATUS, then wait
+    for a heartbeat that arrives after it."""
+    evidence = FinalEvidence(drain_seq=link.rx_seq, reread_wanted=list(reread_names))
+    link.pump(FINAL_DRAIN_S)
+    if not link.alive():
+        return evidence  # silent link: nothing below can be answered
+    if as_int(link.params.get("FENCE_ENABLE", 0)) == 1:
+        link.request_fresh("FENCE_STATUS")
+    link.request_fresh("SYS_STATUS")
+    if reread_names:
+        evidence.reread = link.reread_params(reread_names)
+    if link.request_fresh("SYS_STATUS") is not None:
+        evidence.final_status_seq = link.last_seq.get("SYS_STATUS")
+    evidence.heartbeat_after = link.heartbeat_after(link.rx_seq, FINAL_HEARTBEAT_TIMEOUT_S)
+    return evidence
+
+
+def fresh_since(link: MavLink, mtype: str, seq: int):
+    """The newest copy of mtype if it arrived after receive position seq."""
+    if link.last_seq.get(mtype, 0) > seq:
+        return link.last.get(mtype)
+    return None
+
+
+def step_fence(link: MavLink, params: dict, env: str, evidence: FinalEvidence) -> CheckResult:
     breach = None
-    if int(params.get("FENCE_ENABLE", 0)) == 1:
-        msg = link.request_fresh("FENCE_STATUS")
+    if as_int(params.get("FENCE_ENABLE", 0)) == 1:
+        msg = fresh_since(link, "FENCE_STATUS", evidence.drain_seq)
         breach = None if msg is None else msg.breach_status
     return checks.check_fence(params, env, breach)
 
 
-def step_battery(link: MavLink, params: dict) -> CheckResult:
-    status = link.request_fresh("SYS_STATUS")
+def step_battery(link: MavLink, params: dict, evidence: FinalEvidence) -> CheckResult:
+    """The newest SYS_STATUS of the end of the run, after the drain."""
+    status = fresh_since(link, "SYS_STATUS", evidence.drain_seq)
     if status is None:
         return stale_result("battery", "Battery voltage (SYS_STATUS)", link, "SYS_STATUS")
-    cells = int(params.get("SBG_CELLS", 4) or 4)
-    return checks.check_battery(status.voltage_battery / 1000.0, params, cells)
+    return checks.check_battery(status.voltage_battery / 1000.0, params, as_int(params.get("SBG_CELLS", 4)))
 
 
 def step_scripts(link: MavLink) -> CheckResult:
@@ -483,13 +727,23 @@ def step_scripts(link: MavLink) -> CheckResult:
             counters[name] = None
             continue
         _, first_value = link.named_first[name]
-        counters[name] = checks.AliveCounter(count, first_value, link.named[name], round(link.age("NAMED:" + name), 2))
+        advances = link.named_advances.get(name, 0)
+        counters[name] = checks.AliveCounter(
+            count, first_value, link.named[name], round(link.age("NAMED:" + name), 2),
+            advances=advances,
+            advance_age_s=round(link.age("NAMED_RISE:" + name), 2) if advances else None,
+            decreases=link.named_decreases.get(name, 0),
+        )
     return checks.check_scripts(faults, counters)
 
 
-def step_params_final(expected: dict, downloaded: dict[str, float], initial: list[ParamDiff], link: MavLink) -> CheckResult:
+def step_params_final(
+    expected: dict, downloaded: dict[str, float], initial: list[ParamDiff], link: MavLink, evidence: FinalEvidence,
+) -> CheckResult:
     """The parameter table at the end of the run (download plus every
-    PARAM_VALUE broadcast since) must still be the one that was diffed."""
+    PARAM_VALUE since, the end-of-run re-read included) must still be the one
+    that was diffed. A value that changed and changed back during the run
+    fails too: every PARAM_VALUE after the download is kept."""
     title = "Parameters unchanged at the end of the run"
     if not downloaded:
         return CheckResult("params_final", title, FAIL, "no parameter table was downloaded")
@@ -498,44 +752,110 @@ def step_params_final(expected: dict, downloaded: dict[str, float], initial: lis
         name for name in set(downloaded) | set(final)
         if name not in final or name not in downloaded or final[name] != downloaded[name]
     )
+    since = link.params_complete_seq or 0
+    excursions: dict[str, list[float]] = {}
+    for seq, name, value in link.param_history:
+        if seq > since and name not in changed and (name not in downloaded or value != downloaded[name]):
+            excursions.setdefault(name, []).append(value)
+    transient = sorted(excursions)
+    missing = evidence.reread_missing
     before = {d.name: d.actual for d in initial}
     new_diffs = [d for d in diff_profile(expected, final) if d.name not in before or before[d.name] != d.actual]
     details = [f"{name}: {downloaded.get(name)} at the download, {final.get(name)} now" for name in changed[:20]]
     details += [
+        f"{name}: {downloaded.get(name)} at the download and now, but {', '.join(format(v, 'g') for v in excursions[name][:3])} "
+        "during the run"
+        for name in transient[:20]
+    ]
+    details += [
         f"{d.name}: now {'missing' if d.missing else format(d.actual, 'g')}, profile {d.expected:g} ({d.source})"
         for d in new_diffs
     ]
-    data = {"changed": changed, "new_mismatches": [d.name for d in new_diffs]}
-    if changed or new_diffs:
-        return CheckResult(
-            "params_final", title, FAIL, f"{len(changed)} parameter(s) changed during the run", details, data
-        )
-    return CheckResult("params_final", title, PASS, f"no parameter changed during the run ({len(final)} read)", data=data)
+    if missing:
+        details.append(f"not read back at the end of the run: {', '.join(missing[:10])}" + (" ..." if len(missing) > 10 else ""))
+    data = {
+        "changed": changed, "transient": transient, "new_mismatches": [d.name for d in new_diffs],
+        "reread": len(evidence.reread), "reread_missing": missing,
+    }
+    if changed or new_diffs or transient or missing:
+        parts = []
+        if changed or new_diffs:
+            parts.append(f"{len(changed)} parameter(s) changed during the run")
+        if transient:
+            parts.append(f"{len(transient)} changed and changed back")
+        if missing:
+            parts.append(f"{len(missing)} not read back at the end")
+        return CheckResult("params_final", title, FAIL, ", ".join(parts), details, data)
+    return CheckResult(
+        "params_final", title, PASS,
+        f"no parameter changed during the run ({len(final)} read, {len(evidence.reread)} read again at the end)", data=data,
+    )
 
 
-def step_link_final(link: MavLink) -> CheckResult:
+def step_link_final(link: MavLink, evidence: FinalEvidence) -> CheckResult:
+    """The autopilot answered requests sent at the end of the run, and a
+    heartbeat arrived after the last reading. Queued messages from a vehicle
+    that has gone cannot do either. The sender checks of the link (sequence,
+    time stamps, a second autopilot) must be clean."""
     title = "MAVLink link alive at the end of the run"
-    status = link.request_fresh("SYS_STATUS")
     hb_age = link.heartbeat_age()
+    missing = evidence.reread_missing
     data = {
         "autopilot": list(link.autopilot) if link.autopilot else None,
         "heartbeat_age_s": None if hb_age == float("inf") else round(hb_age, 2),
+        "heartbeat_after_last_reading": evidence.heartbeat_after,
+        "reread_answered": len(evidence.reread),
+        "reread_wanted": len(evidence.reread_wanted),
         "foreign_senders": {f"{sysid}/{compid}": count for (sysid, compid), count in sorted(link.foreign.items())},
+        "security": link.security_summary(),
     }
-    if status is None or not link.alive():
+    problems: list[str] = []
+    if evidence.final_status_seq is None:
+        problems.append(f"no SYS_STATUS answered the last request within {FRESH_TIMEOUT_S:g} s")
+    if missing:
+        problems.append(
+            f"{len(missing)} of {len(evidence.reread_wanted)} parameter(s) not answered at the end of the run: "
+            "the autopilot does not answer requests sent now"
+        )
+    if not evidence.heartbeat_after:
+        problems.append(
+            f"no autopilot heartbeat arrived after the last reading (waited {FINAL_HEARTBEAT_TIMEOUT_S:g} s): "
+            "messages still queued on the link can come from a vehicle that is gone"
+        )
+    if not link.alive():
+        problems.append(f"last autopilot heartbeat {_age_text(hb_age)} (limit {MAX_HEARTBEAT_AGE_S:g} s)")
+    if problems:
         return CheckResult(
             "link", title, FAIL, "link lost before the end of the run",
-            [
-                f"last autopilot heartbeat {_age_text(hb_age)} (limit {MAX_HEARTBEAT_AGE_S:g} s)",
-                f"no SYS_STATUS within {FRESH_TIMEOUT_S:g} s of asking for it",
-                "results that rely on the end of the run cannot be trusted",
-            ],
-            data,
+            problems + ["results that rely on the end of the run cannot be trusted"], data,
+        )
+    anomalies = link.sender_anomalies()
+    if anomalies:
+        return CheckResult(
+            "link", title, FAIL, "sender checks failed: some frames may not come from the autopilot", anomalies, data,
         )
     sysid, compid = link.autopilot  # type: ignore[misc]
     return CheckResult(
         "link", title, PASS,
-        f"autopilot {sysid}/{compid}: heartbeat {hb_age:.1f} s old, fresh SYS_STATUS received", data=data,
+        f"autopilot {sysid}/{compid}: {len(evidence.reread)} parameters answered at the end, "
+        "heartbeat after the last reading",
+        data=data,
+    )
+
+
+def signing_note(security: dict) -> str:
+    frames = security.get("frames", 0)
+    signed = security.get("signed_frames", 0)
+    if signed == 0:
+        return (
+            f"MAVLink 2 signing: not active (0 of {frames} autopilot frames signed). On an unsigned link the system "
+            "and component IDs are the only sender identity and any device on the link can forge them. The tool "
+            "locks onto one autopilot and checks packet sequence and time stamps: that finds a careless second "
+            "sender, not one that controls the link (verification/VERIFICATION.md, threat boundary)."
+        )
+    return (
+        f"MAVLink 2 signing: {signed} of {frames} autopilot frames carried a signature. This tool holds no signing "
+        "key, so it did not verify them; it does not claim an authenticated sender."
     )
 
 
@@ -579,6 +899,7 @@ def run(args, ui: Ui | None = None, link_factory: Callable[..., MavLink] = MavLi
 
     results: list[CheckResult] = []
     notes: list[str] = []
+    vehicle_sim: list[str] = []
 
     def record(result: CheckResult) -> None:
         results.append(result)
@@ -597,6 +918,7 @@ def run(args, ui: Ui | None = None, link_factory: Callable[..., MavLink] = MavLi
         except LinkError as exc:
             record(CheckResult("params", "Parameters against the selected profile", FAIL, str(exc)))
             vehicle_params = {}
+        vehicle_sim = sim_params(vehicle_params)
         if mode == "sitl":
             refusal = sitl_refusal(vehicle_params, ui, args)
             if refusal:
@@ -615,18 +937,22 @@ def run(args, ui: Ui | None = None, link_factory: Callable[..., MavLink] = MavLi
         for result in step_rc(link, vehicle_params, mode, ui, args):
             record(result)
 
-        threshold = vehicle_params.get("FS_EKF_THRESH", 0.8) or 0.8
+        # 0 is not replaced by the default: FS_EKF_THRESH 0 switches the check off and fails it
+        threshold = vehicle_params.get("FS_EKF_THRESH", 0.8)
         record(step_ekf(link, args.env, threshold, args.settle, args.allow_no_gps))
         record(step_prearm(link))
 
-        # the live table: the download plus every PARAM_VALUE broadcast since
+        # End of the run: drain what is still on the way, read again, prove
+        # the link with a heartbeat after the last reading. Only then grade.
+        evidence = collect_final_evidence(link, final_reread_names(vehicle_params, script_names))
+        # the live table: the download plus every PARAM_VALUE since, the re-read included
         final_params = dict(link.params) if vehicle_params else {}
-        record(step_fence(link, final_params, args.env))
+        record(step_fence(link, final_params, args.env, evidence))
         record(checks.check_failsafes(final_params, args.env))
         record(step_scripts(link))
-        record(step_battery(link, final_params))
-        record(step_params_final(expected, vehicle_params, diffs, link))
-        record(step_link_final(link))
+        record(step_battery(link, final_params, evidence))
+        record(step_params_final(expected, vehicle_params, diffs, link, evidence))
+        record(step_link_final(link, evidence))
     finally:
         link.rc_override_values = None
         link.close()
@@ -639,9 +965,18 @@ def run(args, ui: Ui | None = None, link_factory: Callable[..., MavLink] = MavLi
         notes.append("Custom profile (" + ", ".join(overrides) + "): not a flight sign-off.")
     if args.skip_rc_loss:
         notes.append("--skip-rc-loss: the transmitter-off failsafe test was not run. Not a flight sign-off.")
+    if vehicle_sim and mode != "sitl":
+        notes.append(
+            f"The vehicle advertises {len(vehicle_sim)} SIM_* parameter(s) ({', '.join(vehicle_sim[:3])}): "
+            "a simulator or a SIM-on-hardware build. Not a flight sign-off."
+        )
     if link.foreign:
         senders = ", ".join(f"{s}/{c} ({n})" for (s, c), n in sorted(link.foreign.items()))
         notes.append(f"Ignored {sum(link.foreign.values())} message(s) from other MAVLink senders: {senders}.")
+    security = link.security_summary()
+    notes.append(signing_note(security))
+    for anomaly in link.sender_anomalies():
+        notes.append("Sender check: " + anomaly + ".")
     info = RunInfo(
         connect=args.connect,
         mode=mode,
@@ -659,6 +994,8 @@ def run(args, ui: Ui | None = None, link_factory: Callable[..., MavLink] = MavLi
         },
         profile_overrides=overrides,
         required_checks=list(REQUIRED_CHECKS),
+        simulator_params=vehicle_sim,
+        link_security=security,
     )
     md_path, json_path = write_reports(args.out_dir, info, results)
     verdict = checks.overall_verdict(results)

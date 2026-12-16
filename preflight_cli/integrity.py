@@ -18,13 +18,14 @@ OpenDroneID choice, the integrity check FAILS.
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping, Sequence
 
 from .checks import FAIL, PASS, WARN, CheckResult, worst
-from .params import ParamEntry, merge_profiles, values_equal
+from .params import ParamEntry, as_int, is_integer_param, merge_profiles, values_equal
 from .profiles import BASE_FILE, Profile, default_params_dir, load_profile
 
 MANIFEST_NAME = "MANIFEST.sha256"
@@ -32,6 +33,10 @@ MANIFEST_LINE_RE = re.compile(r"^([0-9a-f]{64})  ([A-Za-z0-9_.-]+)$")
 
 EQUAL = "equal to"
 AT_MOST = "at most"
+# at most the canonical value AND above 0: for these settings 0 does not mean
+# "stricter", it switches the protection off (FS_EKF_THRESH 0 disables the
+# EKF check of ArduPilot) or makes it meaningless
+AT_MOST_POSITIVE = "above 0 and at most"
 AT_LEAST = "at least"
 ALL_BITS = "a superset of the bits of"
 
@@ -42,17 +47,17 @@ SAFETY_RULES: dict[str, str] = {
     "FENCE_ENABLE": EQUAL,
     "FENCE_TYPE": ALL_BITS,
     "FENCE_ACTION": EQUAL,
-    "FENCE_ALT_MAX": AT_MOST,
-    "FENCE_RADIUS": AT_MOST,
+    "FENCE_ALT_MAX": AT_MOST_POSITIVE,
+    "FENCE_RADIUS": AT_MOST_POSITIVE,
     "FENCE_MARGIN": AT_LEAST,
     # failsafes
     "FS_THR_ENABLE": EQUAL,
     "FS_THR_VALUE": AT_LEAST,
     "FS_GCS_ENABLE": EQUAL,
-    "FS_GCS_TIMEOUT": AT_MOST,
+    "FS_GCS_TIMEOUT": AT_MOST_POSITIVE,
     "FS_OPTIONS": EQUAL,
     "FS_EKF_ACTION": EQUAL,
-    "FS_EKF_THRESH": AT_MOST,
+    "FS_EKF_THRESH": AT_MOST_POSITIVE,
     "FS_CRASH_CHECK": EQUAL,
     "FS_VIBE_ENABLE": EQUAL,
     # battery
@@ -153,14 +158,20 @@ def weakened_settings(canonical: Mapping[str, ParamEntry], custom: Mapping[str, 
             changes.append(SafetyChange(name, rule, reference, None))
             continue
         value = entry.value
-        if rule == EQUAL:
-            weaker = not values_equal(reference, value)
+        if not math.isfinite(value):
+            weaker = True
+        elif rule == EQUAL:
+            # a whole-number setting (channel, mode, flag) must match exactly
+            weaker = not values_equal(reference, value, integer=is_integer_param(name))
         elif rule == AT_MOST:
             weaker = value > reference and not values_equal(reference, value)
+        elif rule == AT_MOST_POSITIVE:
+            weaker = value <= 0 or (value > reference and not values_equal(reference, value))
         elif rule == AT_LEAST:
             weaker = value < reference and not values_equal(reference, value)
         else:  # ALL_BITS
-            weaker = bool(int(reference) & ~int(value))
+            bits = as_int(value)
+            weaker = bits is None or bits < 0 or bool(int(reference) & ~bits)
         if weaker:
             changes.append(SafetyChange(name, rule, reference, value, entry.source))
     return changes

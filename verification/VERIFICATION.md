@@ -11,6 +11,34 @@ were run again on that change. The SITL scenarios were not, because no SITL
 binary was available. Run `python3 tools/verify_sitl.py all` again before
 relying on the SITL results below.
 
+Status on 2026-12-16, second change: a blind review (GPT-6.3 Astra) found
+one P0 and ten P1 gaps in the bench sign-off and the scripts. All are fixed
+on branch `fix/mythos-bringup-safety`, and
+`tests/test_astra_regressions.py` reproduces each counterexample: it fails
+on the code before the fix (`4b28192`) and passes after it. In short:
+
+- The arm switch is never moved unless the emergency stop step passed and a
+  fresh RC frame still shows STOP. Lost heartbeats after the arm switch
+  moved are a failure.
+- The end of the run is drained, read again and proven with a heartbeat
+  that arrives after the last reading, before anything is graded.
+- A frozen alive counter, NaN or infinite telemetry or parameters, a
+  refused STABILIZE, ALT_HOLD or LAND, an RC loss that is only an old
+  status, and RC overrides on a retained channel count all fail.
+- Whole-number parameters are compared exactly, in the tool and in both
+  scripts. A NaN mode falls back to LAND without an error. After a trip the
+  watchdog leaves GUIDED again at once until a new companion heartbeat.
+- `--sitl` needs the SITL fingerprint and PROPS OFF typed at a terminal. A
+  vehicle with `SIM_*` parameters never gets a flight sign-off.
+- An empty or partial report is never a sign-off. `FS_EKF_THRESH,0` is a
+  weaker custom profile and fails the EKF check. A parameter that changed
+  during the run, even one that changed back, fails.
+
+The offline tests were run on that change (see the commit message for the
+counts). The SITL scenarios were not run again: the watchdog scenario
+(section 4.2) and the preflight scenario (section 5) must be run again on a
+SITL binary before relying on them.
+
 ## 1. Environment
 
 | Item | Value |
@@ -310,3 +338,27 @@ Transcript: `hw_bench_remoteid_can1_20261214.txt`.
 - Carrier board power stages, Raspberry Pi 5 to Pixhawk 6C `TELEM2` UART link, ELRS receiver, and real transmitter switches.
 - Outdoor GPS fix, compass/accelerometer calibration, and battery discharge curves under real 4S load.
 - First hover and flight tests.
+
+## 10. Threat boundary of the MAVLink link
+
+What the preflight tool can and cannot prove about who sent a frame:
+
+- On an unsigned MAVLink link the system and component IDs of a frame are
+  its only sender identity. Any device on the link (a companion computer, a
+  second radio, a ground station, a router) can send frames with the IDs of
+  the autopilot. The tool cannot tell those frames from real ones.
+- The tool locks onto the first autopilot heartbeat and drops every frame
+  of another sender. A second autopilot heartbeat fails the link check.
+- For the locked sender the tool counts packet sequence numbers that repeat
+  or go back, and `time_boot_ms` values that go back in each message type.
+  Either fails the link check. This finds a careless second sender, a
+  routing loop that duplicates frames, or a reboot during the run. It does
+  not find a sender that controls the link and keeps the sequence and the
+  time stamps in step.
+- The report records whether the frames carried a MAVLink 2 signature
+  (`link_security` in the JSON, and a note in the Markdown). The tool holds
+  no signing key, so it never verifies a signature, and the report says so
+  (`signatures_verified: false`). It never claims an authenticated sender.
+- Only MAVLink 2 signing with a key on the autopilot and on the ground side
+  authenticates the sender. Until that is set up, a bench sign-off assumes
+  that nothing else on the link is hostile.

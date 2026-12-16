@@ -38,6 +38,19 @@ CALIBRATED = {
 
 OVERRIDE_TIMEOUT_S = 3.0
 
+# A SITL parameter table: the fingerprint names of preflight_cli.cli
+# (SIM_SPEEDUP, SIM_ENGINE_MUL, SIM_GPS1_TYPE) and more than 20 SIM_* names,
+# as ArduPilot SITL has (it has hundreds).
+SITL_PARAMS = {
+    name: 1.0 for name in (
+        "SIM_SPEEDUP", "SIM_ENGINE_MUL", "SIM_ENGINE_FAIL", "SIM_GPS1_TYPE", "SIM_GPS1_ENABLE", "SIM_BATT_CAP_AH",
+        "SIM_BARO_RND", "SIM_MAG_RND", "SIM_ACC1_RND", "SIM_GYR1_RND", "SIM_WIND_SPD", "SIM_WIND_DIR", "SIM_RATE_HZ",
+        "SIM_SONAR_SCALE", "SIM_SONAR_RND", "SIM_FLOW_ENABLE", "SIM_TERRAIN", "SIM_IMU_COUNT", "SIM_DRIFT_SPEED",
+        "SIM_DRIFT_TIME", "SIM_RC_FAIL", "SIM_FRM_REF_AMP", "SIM_BATT_RES_OHM",
+    )
+}
+SITL_PARAMS["SIM_BATT_VOLTAGE"] = 16.7
+
 
 class VirtualClock:
     """Stands in for the `time` module inside preflight_cli."""
@@ -282,10 +295,11 @@ class Operator(Ui):
 
     def __init__(
         self, vehicle: FakeVehicle, answer: str = "PROPS OFF", mistakes: dict[str, int | None] | None = None,
-        env: str = "outdoor",
+        env: str = "outdoor", tty: bool = True,
     ) -> None:
         self.vehicle = vehicle
         self.answer = answer
+        self.tty = tty  # a person at a terminal; False: the answers come from a pipe
         self.mistakes = mistakes or {}
         self.lines: list[str] = []
         self.questions: list[str] = []
@@ -312,6 +326,9 @@ class Operator(Ui):
     def ask(self, prompt: str) -> str:
         self.questions.append(prompt)
         return self.answer
+
+    def is_tty(self) -> bool:
+        return self.tty
 
     def output(self) -> str:
         return "\n".join(self.lines)

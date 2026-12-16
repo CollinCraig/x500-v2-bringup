@@ -161,7 +161,25 @@ A value less than 30 us from a band edge gives a warning. Adjust that mix
 weight.
 
 On the bench without a GPS position, LOITER, GUIDED and RTL can be refused.
-The tool then shows a warning for those positions, not a failure.
+The tool then shows a warning for those positions, not a failure. STABILIZE,
+ALT_HOLD and LAND need no position: if the autopilot refuses one of them
+(indoors, the LAND position while the vehicle stays in GUIDED), that is a
+failure.
+
+The arm step runs only after the emergency stop step passed, and only while
+a fresh RC frame still shows CH7 at STOP. Otherwise the tool aborts the arm
+test: it does not ask you to move the arm switch, and the report fails.
+The tool also needs at least two autopilot heartbeats after the arm switch
+moved, none of them armed. Lost heartbeats are a failure, not a pass.
+
+`PROPS OFF` must be typed at a terminal. With standard input from a pipe or
+a file, the switch test is not run.
+
+The transmitter-off test counts only messages that arrive after each
+prompt. When the transmitter is back on, the autopilot must also report
+RC_CHANNELS with 8 or more channels and a receiver signal (RSSI above 0).
+MAVLink RC overrides on a channel count left over from the receiver fail
+the RC link check and the transmitter-off test.
 
 ## 8. Arm sequence at the flight line
 

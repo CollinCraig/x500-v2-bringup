@@ -28,6 +28,19 @@ LUA_BIND_ADD_RE = re.compile(r"bind_add_param\(\s*\"([A-Z0-9_]+)\"\s*,\s*(\d+)\s
 FLOAT32_REL_TOL = 1e-6
 FLOAT32_ABS_TOL = 1e-6
 
+# Script parameters (ParamTable, so float on the autopilot) that the Lua
+# scripts use as whole numbers: MAVLink channel and IDs, mode numbers, enable
+# flags, enumerations and counts. The scripts accept only an exact, finite
+# whole number for each of them (anything else counts as invalid), so the
+# tool compares them exactly too: 1.9999998807907104 is not 2. Keep this set
+# equal to the names that scripts/*.lua read through int_value()
+# (tests/test_astra_regressions.py checks it).
+SCRIPT_INTEGER_PARAMS = frozenset({
+    "WDG_ENABLE", "WDG_SYSID", "WDG_COMPID", "WDG_TIMEOUT_MS", "WDG_ACT_MODE", "WDG_LOWB_MODE",
+    "WDG_ARMED_ONLY", "WDG_CHAN",
+    "SBG_ENABLE", "SBG_CHEM", "SBG_CELLS", "SBG_ACTION", "SBG_TELEM",
+})
+
 
 class ParamFileError(ValueError):
     """Raised when a .param file does not follow the strict format."""
@@ -110,10 +123,31 @@ def merge_profiles(files: Iterable[ParamFile]) -> dict[str, ParamEntry]:
     return merged
 
 
-def values_equal(expected: float, actual: float) -> bool:
-    """Compare a file value with a value read back over MAVLink (float32)."""
-    if math.isnan(expected) or math.isnan(actual):
+def as_int(value: float | None) -> int | None:
+    """The value as an int if it is a finite, exact whole number, else None.
+    1.9999998807907104 is None, not 1 and not 2: a parameter that must be a
+    whole number (a channel, a mode, an enable flag) is invalid otherwise."""
+    if value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number) or not number.is_integer():
+        return None
+    return int(number)
+
+
+def values_equal(expected: float, actual: float, integer: bool = False) -> bool:
+    """Compare a file value with a value read back over MAVLink (float32).
+    integer: the parameter is a whole number (see is_integer_param): only an
+    exact match counts. Integers up to 2**24 survive float32 exactly, so a
+    value loaded from a profile file always matches exactly."""
+    if not (math.isfinite(expected) and math.isfinite(actual)):
         return False
+    if integer:
+        wanted = as_int(expected)
+        return wanted is not None and as_int(actual) == wanted
     return math.isclose(expected, actual, rel_tol=FLOAT32_REL_TOL, abs_tol=FLOAT32_ABS_TOL)
 
 
@@ -143,6 +177,39 @@ def load_metadata(path: str | Path) -> Metadata:
 
 def default_metadata_path() -> Path:
     return Path(__file__).resolve().parent.parent / "data" / "arducopter_4_7_2_param_metadata.json"
+
+
+_METADATA_CACHE: dict[str, Metadata] = {}
+
+
+def default_metadata() -> Metadata | None:
+    """The bundled 4.7.2 metadata, loaded once. None if it cannot be read."""
+    key = str(default_metadata_path())
+    if key not in _METADATA_CACHE:
+        try:
+            _METADATA_CACHE[key] = load_metadata(key)
+        except (OSError, ValueError, KeyError):
+            return None
+    return _METADATA_CACHE[key]
+
+
+def is_integer_param(name: str, metadata: Metadata | None = None) -> bool:
+    """True for a parameter that only takes whole numbers: a script
+    parameter of SCRIPT_INTEGER_PARAMS, a bitmask, or an enumeration whose
+    values are all whole numbers (mode numbers, enable flags, failsafe
+    actions, RCx_OPTION). Such a parameter is compared exactly."""
+    if name in SCRIPT_INTEGER_PARAMS:
+        return True
+    meta = metadata if metadata is not None else default_metadata()
+    if meta is None or name not in meta:
+        return False
+    info = meta.params[name]
+    if info.get("bits") is not None:
+        return True
+    values = info.get("values")
+    if values and not info.get("range"):
+        return all(float(v).is_integer() for v in values)  # type: ignore[union-attr]
+    return False
 
 
 def script_params_from_lua(lua_text: str) -> dict[str, float]:
@@ -179,6 +246,10 @@ def validate_entry(
     script_params = script_params or {}
     issues: list[Issue] = []
     if entry.name in script_params:
+        if entry.name in SCRIPT_INTEGER_PARAMS and as_int(entry.value) is None:
+            issues.append(
+                Issue("error", entry.name, f"value {entry.raw} is not a whole number (the script reads a whole number)", entry.source)
+            )
         return issues
     if entry.name not in metadata:
         issues.append(
@@ -256,11 +327,12 @@ def diff_profile(
     vehicle: Mapping[str, float],
 ) -> list[ParamDiff]:
     """Return every expected parameter that is missing on the vehicle or has
-    a different value. An empty list means the vehicle matches the profile."""
+    a different value. An empty list means the vehicle matches the profile.
+    A whole-number parameter (is_integer_param) must match exactly."""
     diffs: list[ParamDiff] = []
     for name, entry in expected.items():
         if name not in vehicle:
             diffs.append(ParamDiff(name, entry.value, None, entry.source))
-        elif not values_equal(entry.value, vehicle[name]):
+        elif not values_equal(entry.value, vehicle[name], integer=is_integer_param(name)):
             diffs.append(ParamDiff(name, entry.value, vehicle[name], entry.source))
     return diffs

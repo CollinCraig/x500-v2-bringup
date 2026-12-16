@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 from preflight_cli import __version__
 from preflight_cli.checks import FAIL, PASS, SKIP, WARN, CheckResult
-from preflight_cli.report import RunInfo, report_basename, to_json_dict, to_markdown, write_reports
+from preflight_cli.report import MANDATORY_CHECKS, RunInfo, report_basename, to_json_dict, to_markdown, write_reports
 
 STARTED = datetime(2026, 12, 7, 18, 30, 5, tzinfo=timezone.utc)
 
@@ -51,7 +51,8 @@ def test_json_report_content():
     assert data["verdict"] == "FAIL"
     # a FAIL or NOT DONE report is never a flight sign-off
     assert data["valid_for_flight_signoff"] is False
-    assert data["signoff_blockers"] == ["verdict FAIL", "not done: rc_switches"]
+    missing = [c for c in MANDATORY_CHECKS if c not in ("firmware", "params", "rc_switches", "prearm")]
+    assert data["signoff_blockers"] == ["verdict FAIL", "not done: rc_switches", "missing checks: " + ", ".join(missing)]
     assert data["counts"] == {"PASS": 1, "WARN": 1, "FAIL": 1, "SKIP": 1}
     assert data["profile"]["battery"] == "zeee" and data["profile"]["opendroneid"] is True
     assert data["started_utc"] == "2026-12-07T18:30:05+00:00"
@@ -65,7 +66,10 @@ def test_verdicts():
     assert to_json_dict(run_info(), [RESULTS[0], RESULTS[2]])["verdict"] == "INCOMPLETE"
 
 
-PASSING = [RESULTS[0], RESULTS[3]]
+# every mandatory check, passed (prearm is a WARN: the safety switch)
+PASSING = [
+    CheckResult(check_id, check_id, WARN if check_id == "prearm" else PASS, "ok") for check_id in MANDATORY_CHECKS
+]
 
 
 def test_simulator_and_overlay_runs_are_not_a_flight_signoff():

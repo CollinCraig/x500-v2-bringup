@@ -9,9 +9,21 @@ from pathlib import Path
 from typing import Sequence
 
 from . import __version__
-from .checks import SKIP, CheckResult, overall_verdict
+from .checks import PASS, SKIP, WARN, CheckResult, overall_verdict
 
 STATUS_MARK = {"PASS": "PASS", "WARN": "WARN", "FAIL": "FAIL", "SKIP": "NOT DONE"}
+
+# Every check that a flight sign-off needs, whatever the caller passes in
+# RunInfo.required_checks. A report without one of them, or with one of them
+# not passed (FAIL or NOT DONE), is not a flight sign-off. An empty result
+# list is never one.
+MANDATORY_CHECKS = (
+    "profile", "firmware", "params", "calibration", "mtf_range", "mtf_flow", "rc_link", "rc_switches", "rc_loss",
+    "ekf", "prearm", "fence", "failsafes", "scripts", "battery", "params_final", "link",
+)
+# A WARN is a passed check with a finding that the operator accepts in
+# writing (for example the hardware safety switch on the bench).
+PASSED = (PASS, WARN)
 
 
 @dataclass
@@ -28,15 +40,25 @@ class RunInfo:
     notes: list[str] = field(default_factory=list)
     profile_sha256: dict[str, str] = field(default_factory=dict)  # file name -> SHA-256 (profile and overlays)
     profile_overrides: list[str] = field(default_factory=list)  # --params-dir / --profile-base away from params/
-    required_checks: list[str] = field(default_factory=list)  # check ids a flight sign-off needs
+    required_checks: list[str] = field(default_factory=list)  # check ids a flight sign-off needs, on top of MANDATORY_CHECKS
+    simulator_params: list[str] = field(default_factory=list)  # SIM_* parameters that the vehicle advertised
+    link_security: dict = field(default_factory=dict)  # MAVLink signing and sender checks of the link
 
 
 def signoff_blockers(info: RunInfo, results: Sequence[CheckResult]) -> list[str]:
     """Every reason why this report is not a flight sign-off. Empty means
     it is one."""
     reasons: list[str] = []
+    if not results:
+        reasons.append("no check results")
     if info.mode == "sitl":
         reasons.append("simulator run (--sitl)")
+    elif info.mode != "interactive":
+        reasons.append(f"mode {info.mode}: only an interactive run tests the switches and the RC loss")
+    if info.simulator_params and info.mode != "sitl":
+        reasons.append(
+            f"vehicle advertises {len(info.simulator_params)} SIM_* parameter(s): a simulator or a SIM-on-hardware build"
+        )
     if info.extra_overlays:
         reasons.append("extra overlays: " + ", ".join(info.extra_overlays))
     if info.profile_overrides:
@@ -47,10 +69,16 @@ def signoff_blockers(info: RunInfo, results: Sequence[CheckResult]) -> list[str]
     skipped = [r.id for r in results if r.status == SKIP]
     if skipped:
         reasons.append("not done: " + ", ".join(skipped))
+    required = list(dict.fromkeys([*MANDATORY_CHECKS, *info.required_checks]))
     present = {r.id for r in results}
-    missing = [check_id for check_id in info.required_checks if check_id not in present]
+    missing = [check_id for check_id in required if check_id not in present]
     if missing:
         reasons.append("missing checks: " + ", ".join(missing))
+    not_passed = sorted(
+        {r.id for r in results if r.id in required and r.status not in PASSED and r.status != SKIP}
+    )
+    if not_passed and verdict != "FAIL":
+        reasons.append("not passed: " + ", ".join(not_passed))
     return reasons
 
 
@@ -84,6 +112,8 @@ def to_json_dict(info: RunInfo, results: Sequence[CheckResult]) -> dict:
             "overrides": info.profile_overrides,
         },
         "notes": info.notes,
+        "vehicle": {"simulator_params": len(info.simulator_params), "simulator_param_names": info.simulator_params[:10]},
+        "link_security": info.link_security,
         "counts": {
             status: sum(1 for r in results if r.status == status) for status in ("PASS", "WARN", "FAIL", "SKIP")
         },

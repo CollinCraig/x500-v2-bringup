@@ -11,6 +11,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Iterable, Mapping, Sequence
 
+from .params import as_int
+
 RC_MIN_LIMIT_PWM = 800
 RC_MAX_LIMIT_PWM = 2200
 AUX_LOW_BELOW = 1200
@@ -43,6 +45,11 @@ COPTER_MODE_NAMES = {
     17: "BRAKE",
     21: "SMART_RTL",
 }
+
+# Modes that ArduCopter refuses without a position estimate. On a bench
+# without one, a refusal of these is a warning. Every other mode (STABILIZE,
+# ACRO, ALT_HOLD, LAND) needs no position: a refusal of those is a failure.
+MODES_NEEDING_POSITION = frozenset({3, 4, 5, 6, 7, 16, 17, 21})
 
 EXPECTED_FLTMODES = (0, 2, 5, 4, 6, 9)
 # Indoors there is no GPS: position 5 is LAND, so no switch position selects RTL.
@@ -106,11 +113,10 @@ def aux_margin(pwm: int, position: str) -> int:
 
 
 def find_option_channel(params: Mapping[str, float], option: int, max_channel: int = 16) -> list[int]:
-    """Channels whose RCn_OPTION equals `option`."""
+    """Channels whose RCn_OPTION equals `option` exactly (152.9999 is not 153)."""
     found = []
     for channel in range(1, max_channel + 1):
-        value = params.get(f"RC{channel}_OPTION")
-        if value is not None and int(value) == option:
+        if as_int(params.get(f"RC{channel}_OPTION")) == option:
             found.append(channel)
     return found
 
@@ -126,6 +132,8 @@ class SwitchStep:
     expect_mode: int | None = None
     expect_not_armed: bool = False
     restore: bool = False  # a step that only puts a switch back
+    interlock: bool = False  # the Motor Emergency Stop ON step: it must pass before the arm switch is touched
+    needs_interlock: bool = False  # the arm step: never run unless the interlock step passed
 
     def target_pwm(self) -> int:
         if self.kind == "mode":
@@ -161,15 +169,12 @@ def read_rc_mapping(params: Mapping[str, float], env: str = "outdoor") -> RcMapp
     """Read the switch mapping from vehicle parameters and list every
     deviation from the pack's layout (arm, 6 modes, emergency stop, EKF source).
     env selects the expected flight modes (indoor: no RTL position)."""
-    mode_channel = params.get("FLTMODE_CH")
     mapping = RcMapping(
-        mode_channel=int(mode_channel) if mode_channel is not None else None,
+        mode_channel=as_int(params.get("FLTMODE_CH")),
         arm_channels=find_option_channel(params, AUX_ARM_DISARM),
         estop_channels=find_option_channel(params, AUX_MOTOR_ESTOP),
         ekf_channels=find_option_channel(params, AUX_EKF_SOURCE),
-        fltmodes=[
-            int(params[f"FLTMODE{i}"]) if f"FLTMODE{i}" in params else None for i in range(1, 7)
-        ],
+        fltmodes=[as_int(params.get(f"FLTMODE{i}")) for i in range(1, 7)],
     )
     if mapping.mode_channel != 6:
         mapping.problems.append(f"FLTMODE_CH is {mapping.mode_channel}, expected 6")
@@ -190,9 +195,9 @@ def read_rc_mapping(params: Mapping[str, float], env: str = "outdoor") -> RcMapp
         )
     if mapping.mode_channel is not None:
         option = params.get(f"RC{mapping.mode_channel}_OPTION")
-        if option is not None and int(option) != 0:
+        if option is not None and as_int(option) != 0:
             mapping.problems.append(
-                f"RC{mapping.mode_channel}_OPTION is {int(option)}: the flight mode channel must have no auxiliary function"
+                f"RC{mapping.mode_channel}_OPTION is {option:g}: the flight mode channel must have no auxiliary function"
             )
     used = mapping.arm_channels + mapping.estop_channels + mapping.ekf_channels
     if mapping.mode_channel in used or len(set(used)) != len(used):
@@ -203,7 +208,9 @@ def read_rc_mapping(params: Mapping[str, float], env: str = "outdoor") -> RcMapp
 def build_switch_plan(mapping: RcMapping) -> list[SwitchStep]:
     """The bench sequence. The emergency stop goes HIGH before the arm switch
     is tested: ArduPilot refuses to arm while the motors are emergency
-    stopped, so the arm switch is proven without arming."""
+    stopped, so the arm switch is proven without arming. The arm step needs
+    the interlock step: if the emergency stop is not proven ON, the arm
+    switch is never moved (the CLI aborts the arm test)."""
     if not mapping.ok:
         raise ValueError("RC mapping has problems: " + "; ".join(mapping.problems))
     arm = mapping.arm_channels[0]
@@ -240,11 +247,13 @@ def build_switch_plan(mapping: RcMapping) -> list[SwitchStep]:
             "ekf_back", ekf, "aux", "low", f"EKF source switch (CH{ekf}) back to position 1 (set 1)",
             expect_text="Using EKF Source Set 1",
         ),
-        SwitchStep("estop_high", estop, "aux", "high", f"Motor Emergency Stop switch (CH{estop}) to STOP (on)"),
+        SwitchStep(
+            "estop_high", estop, "aux", "high", f"Motor Emergency Stop switch (CH{estop}) to STOP (on)", interlock=True,
+        ),
         SwitchStep(
             "arm_high", arm, "aux", "high",
             f"Arm switch (CH{arm}) to ARM. The emergency stop is on: the vehicle must NOT arm",
-            expect_not_armed=True,
+            expect_not_armed=True, needs_interlock=True,
         ),
         SwitchStep("arm_back", arm, "aux", "low", f"Arm switch (CH{arm}) back to DISARM", restore=True),
         SwitchStep("estop_back", estop, "aux", "low", f"Motor Emergency Stop switch (CH{estop}) back to RUN (off)", restore=True),
@@ -268,6 +277,7 @@ class StepResult:
     status: str  # PASS, WARN, FAIL, SKIP
     pwm: int | None
     detail: str
+    ran: bool = True  # False: the step was not run (the arm test was aborted)
 
 
 def evaluate_samples(
