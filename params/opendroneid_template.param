@@ -20,7 +20,7 @@ CAN_D1_PROTOCOL,1
 DID_ENABLE,1
 DID_CANDRIVER,1
 DID_MAVPORT,-1
-# 0: the module does not block arming (bench and props-off work).
-# Set 1 before the first outdoor flight. Arming is then refused until the module
-# reports that it is ready: UAS ID set, GPS fix, operator location received.
-DID_OPTIONS,0
+# 1 (bit 0, EnforcePreArmChecks): arming is refused until the module reports that
+# it is ready: UAS ID set, GPS fix, operator location received. This is the value
+# that an outdoor flight sign-off expects. Indoors (no GPS fix) see docs/04.
+DID_OPTIONS,1

@@ -40,7 +40,7 @@ OLD_VALUES_DOC = "docs/06-param-version-map.md"  # quotes audit and 4.5 / 4.6 va
 # Values that a procedure tells the operator to set by hand. They are not
 # profile values on purpose.
 OPERATOR_SET = {
-    ("DID_OPTIONS", 1.0),  # before the first outdoor flight
+    ("DID_OPTIONS", 0.0),  # indoor cage flights only (docs/04)
     ("WDG_ARMED_ONLY", 0.0),  # bench test of the watchdog
     ("WDG_CHAN", 0.0),  # USB bench test of the watchdog (scripts/README.md)
     ("LOG_DISARMED", 1.0),  # optical flow rock test

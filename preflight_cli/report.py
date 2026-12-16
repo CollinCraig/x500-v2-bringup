@@ -22,6 +22,10 @@ MANDATORY_CHECKS = (
     "profile", "firmware", "params", "calibration", "mtf_range", "mtf_flow", "rc_link", "rc_switches", "rc_loss",
     "ekf", "prearm", "fence", "failsafes", "scripts", "battery", "params_final", "link", "disarmed",
 )
+# An outdoor flight needs Remote ID. Only a run with --opendroneid checks
+# opendroneid_template.param on the vehicle (DID_ENABLE 1, DID_OPTIONS 1), so
+# an outdoor run without it is never a flight sign-off.
+OUTDOOR_WITHOUT_REMOTE_ID = "outdoor run without --opendroneid: Remote ID (DID_ENABLE 1, DID_OPTIONS 1) not checked"
 # A WARN is a passed check with a finding that the operator accepts in
 # writing (for example the hardware safety switch on the bench).
 PASSED = (PASS, WARN)
@@ -64,6 +68,8 @@ def signoff_blockers(info: RunInfo, results: Sequence[CheckResult]) -> list[str]
         reasons.append("extra overlays: " + ", ".join(info.extra_overlays))
     if info.profile_overrides:
         reasons.append("custom profile: " + ", ".join(info.profile_overrides))
+    if info.env == "outdoor" and not info.opendroneid:
+        reasons.append(OUTDOOR_WITHOUT_REMOTE_ID)
     verdict = overall_verdict(results)
     if verdict == "FAIL":
         reasons.append("verdict FAIL")

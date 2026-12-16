@@ -17,7 +17,7 @@ and `--sitl` may be given; with none of them the run is non-interactive.
 | `--baud N` | Serial baud rate (USB: any, SiK radio: 57600). Wins over a `:baud` in `--connect`. Default: the `:baud` in `--connect`, else 115200. Not used for UDP or TCP |
 | `--battery {auline,zeee}` | Required. Battery file that the vehicle must have |
 | `--env {indoor,outdoor}` | Required. Environment file that the vehicle must have |
-| `--opendroneid` | Also expect `opendroneid_template.param` |
+| `--opendroneid` | Also expect `opendroneid_template.param` (`DID_ENABLE,1`, `DID_OPTIONS,1`). Needed for an outdoor flight sign-off: an `--env outdoor` run without it is never one |
 | `--profile-base FILE` | Base profile file. Default: `params/x500_v2_base.param`. Any other file makes the report not a flight sign-off, and it FAILS if a safety setting is weaker than in `params/` |
 | `--params-dir DIR` | Directory with the `.param` profiles. Default: `params/`. Any other directory makes the report not a flight sign-off, and it FAILS if a safety setting is weaker than in `params/` |
 | `--scripts-dir DIR` | Directory with the Lua scripts, read to name the script parameters. Default: `scripts/` of this repository |
@@ -45,6 +45,10 @@ pre-arm checks), geofence, failsafes, Lua scripts (no fault message, both
 alive counters running, no NaN in any script value), battery voltage,
 parameters unchanged at the end of the run, the link still alive at the
 end, and the vehicle disarmed for the whole run.
+
+The failsafe check also fails on the values of the USB bench test of the
+watchdog (scripts/README.md): `WDG_CHAN` must be 2 (TELEM2) and
+`WDG_ARMED_ONLY` must be 1.
 
 Disarmed means no armed heartbeat and no "Arming motors" notice at any
 time, also one sent before the first heartbeat or split over MAVLink 2
@@ -95,9 +99,9 @@ boundary in [verification/VERIFICATION.md](../verification/VERIFICATION.md).
 Only if `valid_for_flight_signoff` is true in the JSON: verdict PASS (no
 FAIL and no NOT DONE), all 18 mandatory checks present and passed (PASS, or
 WARN with a finding that the operator accepts), an `--interactive` run, the
-canonical profile files, no extra overlay and no simulator (no `--sitl`, and
-no vehicle with `SIM_*` parameters). An empty or partial report never is
-one. Otherwise the Markdown report starts with the reasons, and the JSON
+canonical profile files, no extra overlay, no simulator (no `--sitl`, and
+no vehicle with `SIM_*` parameters), and `--opendroneid` with
+`--env outdoor` (Remote ID). An empty or partial report never is one. Otherwise the Markdown report starts with the reasons, and the JSON
 lists them in `signoff_blockers`.
 
 ## What it sends

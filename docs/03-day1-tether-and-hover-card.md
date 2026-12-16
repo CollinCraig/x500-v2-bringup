@@ -170,6 +170,10 @@ The indoor file uses no GPS. Position comes from the MTF-01P.
    mode switch position 5, and `x500-preflight --env indoor` fails if any
    mode switch position selects RTL or SMART_RTL, or if `RTL_ALT_M` is above
    the height limit.
+6. With an OpenDroneID firmware the vehicle does not arm indoors with
+   `DID_OPTIONS,1` (no GPS fix for the Remote ID module). For cage flights
+   only, set `DID_OPTIONS,0`, and load `opendroneid_template.param` again
+   before any outdoor flight (docs/04 section 5).
 
 SITL result for this profile: climb stopped at 2.40 m (limit 2.50 m), drift
 0.18 m in 15 s without stick input (`verification/sitl_indoor.txt`).

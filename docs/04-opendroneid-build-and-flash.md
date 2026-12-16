@@ -63,11 +63,25 @@ The firmware file is `build/Pixhawk6C/bin/arducopter.apj`.
 | `DID_ENABLE` | 1 | OpenDroneID on |
 | `DID_CANDRIVER` | 1 | Send Remote ID data on DroneCAN driver 1 |
 | `DID_MAVPORT` | -1 | No MAVLink serial port for Remote ID |
-| `DID_OPTIONS` | 0 | Bench: the module does not block arming. Set 1 before the first outdoor flight |
+| `DID_OPTIONS` | 1 | Arming waits until the module is ready. An outdoor flight sign-off expects 1 |
 
 `DID_OPTIONS` bit 0 is `EnforcePreArmChecks`. With `DID_OPTIONS,1` the
 vehicle arms only when the module is ready: UAS ID set, GPS fix, operator
-location received.
+location received. Props-off bench work needs no arming, so the template
+value is 1 from the first load.
+
+Outdoor sign-off: run `x500-preflight --env outdoor --opendroneid`. An
+outdoor run without `--opendroneid` is never a flight sign-off: the report
+lists `outdoor run without --opendroneid`. With `--opendroneid` the tool
+expects `DID_OPTIONS,1` on the vehicle, and its pre-arm check passes only
+when the module is ready, so keep the ground station connected and sending
+the operator location during the run.
+
+Indoor cage: the module has no GPS fix indoors, so the vehicle does not arm
+with `DID_OPTIONS,1`. For cage flights only, set `DID_OPTIONS,0` and run
+`x500-preflight --env indoor` without `--opendroneid`. Before the next
+outdoor flight, load `opendroneid_template.param` again: an outdoor run
+with `--opendroneid` fails the parameter check while `DID_OPTIONS` is 0.
 
 ## 6. Module set-up
 
@@ -90,7 +104,7 @@ repository.
 6. Make sure that the Remote ID status is "ready" (arm status OK).
 7. Use a Remote ID receiver app on a phone. Make sure that it shows the
    vehicle.
-8. Set `DID_OPTIONS,1`.
+8. Make sure that `DID_OPTIONS` is 1, the value of the template.
 
 The parameter names in the module depend on its firmware version. Read them
 on the module. They were not checked for this repository.

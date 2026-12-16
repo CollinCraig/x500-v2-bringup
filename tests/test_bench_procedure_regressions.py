@@ -12,15 +12,19 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
 from fake_vehicle import CALIBRATED, FakeVehicle, Operator, VirtualClock
 from preflight_cli import checks, cli, link
-from preflight_cli.checks import FAIL, PASS
+from preflight_cli.checks import FAIL, PASS, CheckResult
+from preflight_cli.integrity import weakened_settings
 from preflight_cli.params import parse_param_file, script_params_from_dir
-from preflight_cli.profiles import BASE_FILE, load_profile
+from preflight_cli.profiles import BASE_FILE, OPENDRONEID_FILE, load_profile
+from preflight_cli.report import MANDATORY_CHECKS, OUTDOOR_WITHOUT_REMOTE_ID, RunInfo, signoff_blockers
 
 REPO = Path(__file__).resolve().parent.parent
 PARAMS = REPO / "params"
@@ -233,3 +237,91 @@ def test_m4_readme_parameter_count_of_the_full_profile_is_right(battery, env):
     with_odid = len(load_profile(battery, env, True).expected)
     assert (count, with_odid) == (166, 172)
     assert f"{count} different parameters ({with_odid} with" in section.replace("\n   ", " ")
+
+
+# =============================================================================
+# L4: an outdoor sign-off needs Remote ID, enforced with DID_OPTIONS 1
+# =============================================================================
+
+
+def all_passed() -> list[CheckResult]:
+    return [CheckResult(check_id, check_id, PASS, "ok") for check_id in MANDATORY_CHECKS]
+
+
+def run_info(env: str, opendroneid: bool) -> RunInfo:
+    moment = datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc)
+    return RunInfo(
+        connect="/dev/ttyACM0", mode="interactive", battery="zeee", env=env, opendroneid=opendroneid,
+        profile_files=[], started_utc=moment, finished_utc=moment,
+    )
+
+
+def test_l4_outdoor_run_without_opendroneid_is_not_a_flight_signoff():
+    blockers = signoff_blockers(run_info("outdoor", False), all_passed())
+    assert blockers == [OUTDOOR_WITHOUT_REMOTE_ID]
+    assert "--opendroneid" in OUTDOOR_WITHOUT_REMOTE_ID and "DID_OPTIONS 1" in OUTDOOR_WITHOUT_REMOTE_ID
+
+
+@pytest.mark.parametrize("env, opendroneid", [("outdoor", True), ("indoor", False), ("indoor", True)])
+def test_l4_guard_other_runs_keep_their_signoff(env, opendroneid):
+    """Over-fix guard: Remote ID is required outdoors only."""
+    assert signoff_blockers(run_info(env, opendroneid), all_passed()) == []
+
+
+def test_l4_template_expects_enforced_remote_id():
+    template = parse_param_file(PARAMS / OPENDRONEID_FILE).as_dict()
+    assert template["DID_ENABLE"] == 1
+    assert template["DID_OPTIONS"] == 1  # bit 0 EnforcePreArmChecks, no other bit
+
+
+def test_l4_outdoor_run_without_opendroneid_end_to_end(monkeypatch, tmp_path):
+    """A clean outdoor run on a firmware without OpenDroneID: the verdict
+    can be PASS, but it is never a flight sign-off, and the report says why."""
+    bench = Bench(monkeypatch, tmp_path, vehicle_params(odid=False))
+    code, data = bench.run("--interactive")
+    assert code == 0 and data["verdict"] == "PASS"
+    assert data["valid_for_flight_signoff"] is False
+    assert data["signoff_blockers"] == [OUTDOOR_WITHOUT_REMOTE_ID]
+    assert any("Outdoor run without --opendroneid" in note for note in data["notes"])
+    markdown = sorted(bench.out_dir.glob("bench-signoff-*.md"))[-1].read_text(encoding="utf-8")
+    assert "Not valid as a flight sign-off: " + OUTDOOR_WITHOUT_REMOTE_ID in markdown
+
+
+def test_l4_remote_id_that_does_not_block_arming_fails_the_outdoor_run(monkeypatch, tmp_path):
+    bench = Bench(monkeypatch, tmp_path, dict(vehicle_params(), DID_OPTIONS=0))
+    code, data = bench.run("--opendroneid", "--interactive")
+    params = by_id(data)["params"]
+    assert code == 1 and data["valid_for_flight_signoff"] is False
+    assert params["status"] == FAIL
+    assert "DID_OPTIONS: vehicle 0, profile 1 (opendroneid_template.param)" in params["details"]
+
+
+def test_l4_guard_enforced_remote_id_signs_off_outdoors(monkeypatch, tmp_path):
+    bench = Bench(monkeypatch, tmp_path, vehicle_params())
+    code, data = bench.run("--opendroneid", "--interactive")
+    assert code == 0 and data["valid_for_flight_signoff"] is True, data["signoff_blockers"]
+    assert data["profile"]["opendroneid"] is True
+
+
+@pytest.mark.parametrize("value", [0, 3, 5])
+def test_l4_custom_profile_that_relaxes_remote_id_is_weaker(value):
+    """Bit 1 (AllowNonGPSPosition) relaxes the check, so a superset of the
+    bits is weaker too, not only a missing bit 0."""
+    canonical = load_profile("zeee", "outdoor", True).expected
+    custom = dict(canonical)
+    custom["DID_OPTIONS"] = replace(canonical["DID_OPTIONS"], value=float(value), raw=str(value), source="custom.param")
+    assert [change.name for change in weakened_settings(canonical, custom)] == ["DID_OPTIONS"]
+    custom = dict(canonical)
+    del custom["DID_ENABLE"]
+    assert [change.name for change in weakened_settings(canonical, custom)] == ["DID_ENABLE"]
+
+
+def test_l4_docs_state_the_outdoor_remote_id_rule():
+    reference = (REPO / "docs" / "REFERENCE.md").read_text(encoding="utf-8")
+    docs_04 = (REPO / "docs" / "04-opendroneid-build-and-flash.md").read_text(encoding="utf-8")
+    readme = (REPO / "README.md").read_text(encoding="utf-8")
+    assert "`--opendroneid` with\n`--env outdoor`" in reference
+    assert "| `DID_OPTIONS` | 1 |" in docs_04
+    assert "outdoor run without --opendroneid" in docs_04
+    assert "`--env outdoor` run without `--opendroneid`" in readme
+    assert "--env outdoor" in cli.__doc__ and "--opendroneid with --env outdoor" in cli.__doc__

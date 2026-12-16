@@ -11,3 +11,6 @@ SIM_FRM_REF_VOLT,15.6
 SIM_FRM_REF_AMP,17
 SIM_FRM_MASS,2.0
 SIM_FRM_DIAG_SZ,0.5
+# No Remote ID module is simulated. DID_OPTIONS 0 keeps the OpenDroneID pre-arm
+# check from waiting for one (the template sets 1 for an outdoor flight).
+DID_OPTIONS,0

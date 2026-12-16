@@ -23,7 +23,7 @@ The pipeline has three layers:
 
 | Done | Where |
 | --- | --- |
-| 769 offline tests pass, 6 profiles validate with 0 errors, manifest 6 of 6 | This repo, `pytest -m "not sitl"` |
+| 805 offline tests pass, 6 profiles validate with 0 errors, manifest 6 of 6 | This repo, `pytest -m "not sitl"` |
 | Bare Pixhawk 6C on USB, ArduCopter 4.7.3: 165 of 165 profile parameters matched, both scripts booted with 0 Lua errors | [VERIFICATION.md](verification/VERIFICATION.md) section 8 |
 | SiK radio, M10 GPS, MTF-01P, Remote ID on CAN1, Pi 5 with Hailo-8 and OV9281, each on the bench | VERIFICATION.md sections 8.1 to 8.5 |
 | 6 of 6 SITL scenarios, 126 of 126 assertions (2026-12-08) | VERIFICATION.md section 2 |
@@ -87,7 +87,8 @@ Load in this order, write, reboot, then load the same files again:
    `params/battery_auline_4s_4500_liion.param`
 3. `params/env_outdoor_dbrca.param` (geofence 60 m radius, 35 m altitude) or
    `params/env_indoor_cage.param` (no GPS, optical flow, 2.5 m height limit)
-4. `params/opendroneid_template.param` (only with an OpenDroneID firmware)
+4. `params/opendroneid_template.param` (only with an OpenDroneID firmware;
+   needed for an outdoor flight sign-off)
 
 Each line is `PARAM_NAME,VALUE`, with no comment at the end of a line.
 Calibration results are not in the files. To check the files against the
@@ -143,8 +144,9 @@ What a run gives you:
   nonce, so a vehicle that dropped off the link cannot pass on queued frames.
 
 A report is a flight sign-off only when `valid_for_flight_signoff` is true
-in the JSON. A simulator run, an extra overlay, a custom profile or a
-`--non-interactive` run never is one, and the report lists the reasons.
+in the JSON. A simulator run, an extra overlay, a custom profile, a
+`--non-interactive` run or an `--env outdoor` run without `--opendroneid`
+never is one, and the report lists the reasons.
 
 On an unsigned MAVLink link the system and component IDs are the only
 sender identity, and any device on the link can forge them. The tool locks

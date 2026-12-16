@@ -15,7 +15,7 @@ See docs/REFERENCE.md.
 A report is a flight sign-off only if `valid_for_flight_signoff` is true: verdict
 PASS, every required check present and passed, an interactive run, the
 canonical profile files of params/, no extra overlay, no simulator and no
-SIM_* parameter on the vehicle. A vehicle that reported ARMED at any time of
+SIM_* parameter on the vehicle, and --opendroneid with --env outdoor. A vehicle that reported ARMED at any time of
 the run (heartbeat or arming notice, also one sent before its first
 heartbeat or split over STATUSTEXT chunks) fails the `disarmed` check, and
 the tool then never asks for the emergency stop at RUN, the arm switch at
@@ -146,7 +146,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--baud", type=int, default=None, help="serial baud rate (USB: any, SiK radio: 57600)")
     parser.add_argument("--battery", required=True, choices=sorted(BATTERY_FILES))
     parser.add_argument("--env", required=True, choices=sorted(ENV_FILES))
-    parser.add_argument("--opendroneid", action="store_true", help="also expect opendroneid_template.param")
+    parser.add_argument("--opendroneid", action="store_true", help="also expect opendroneid_template.param. Needed for an outdoor flight sign-off")
     parser.add_argument("--profile-base", default=None, help="base profile file (default: params/x500_v2_base.param)")
     parser.add_argument("--params-dir", default=None, help="directory with the .param profiles")
     parser.add_argument("--scripts-dir", default=None, help="directory with the Lua scripts (to name script parameters)")
@@ -1425,6 +1425,11 @@ def run(args, ui: Ui | None = None, link_factory: Callable[..., MavLink] = MavLi
         notes.append("Custom profile (" + ", ".join(overrides) + "): not a flight sign-off.")
     if args.skip_rc_loss:
         notes.append("--skip-rc-loss: the transmitter-off failsafe test was not run. Not a flight sign-off.")
+    if args.env == "outdoor" and not args.opendroneid:
+        notes.append(
+            "Outdoor run without --opendroneid: Remote ID (DID_ENABLE 1, DID_OPTIONS 1) was not checked. "
+            "Not a flight sign-off."
+        )
     if vehicle_sim and mode != "sitl":
         notes.append(
             f"The vehicle advertises {len(vehicle_sim)} SIM_* parameter(s) ({', '.join(vehicle_sim[:3])}): "

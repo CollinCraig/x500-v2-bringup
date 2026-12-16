@@ -100,6 +100,11 @@ SAFETY_RULES: dict[str, str] = {
     "SBG_CELLS": EQUAL,
     "SBG_WARN_PCT": AT_LEAST,
     "SBG_CRIT_PCT": AT_LEAST,
+    # Remote ID (only in a profile with --opendroneid). DID_OPTIONS is a
+    # bitmask, but bit 1 (AllowNonGPSPosition) relaxes it, so a superset of
+    # the bits is not stricter: the value must be equal.
+    "DID_ENABLE": EQUAL,
+    "DID_OPTIONS": EQUAL,
 }
 
 
