@@ -201,6 +201,11 @@ def test_reference_exit_codes_cover_usage_errors_and_say_which_runs_write_a_repo
         assert f"| {code} | {meaning}" in table
     assert "Exits before report writing produce neither file" in table
     assert "truncated `.md` or `.json`, or both files already written" in table
+    from preflight_cli import cli
+
+    help_text = cli.build_parser().format_help()
+    assert "Ctrl+C exits 3" in help_text
+    assert "partial/complete files if raised during or after report writing" in help_text
 
 
 def test_reference_makes_no_physical_promise_about_arming(repo_root):
