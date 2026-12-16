@@ -30,8 +30,8 @@ and `--sitl` may be given; with none of them the run is non-interactive.
 | `--step-timeout SECONDS` | Time to wait for each switch move. Default: 45 |
 | `--settle SECONDS` | Time to wait for the EKF to be ready. Default: 60 |
 | `--sensor-window SECONDS` | Time to listen for MTF-01P rangefinder and flow messages. Default: 10 |
-| `--allow-no-gps` | Outdoor profile on an indoor bench: no GPS position is reported as NOT DONE instead of FAIL. The run is then INCOMPLETE and not a flight sign-off |
-| `--skip-rc-loss` | Leaves out the transmitter-off test. It is reported as NOT DONE: the run is INCOMPLETE and not a flight sign-off |
+| `--allow-no-gps` | Outdoor profile on an indoor bench: no GPS position is reported as NOT DONE instead of FAIL. The run is then INCOMPLETE (unless another check fails) and not a flight sign-off |
+| `--skip-rc-loss` | Leaves out the transmitter-off test. It is reported as NOT DONE: the run is INCOMPLETE (unless another check fails) and not a flight sign-off |
 | `--connect-timeout SECONDS` | Time to wait for the connection and the first autopilot heartbeat. Default: 30. No heartbeat in time is a link error (exit 3) |
 
 ## What it checks
@@ -125,16 +125,17 @@ on"). Keep the propellers off for the whole run.
 | 0 | PASS | Written |
 | 0 | `--help` or `--version` | None |
 | 1 | FAIL | Written |
-| 1 | Unexpected error: Python prints a traceback | None |
+| 1 | Unexpected error: Python prints a traceback | None (or `.md` only if writing fails partway through) |
 | 2 | INCOMPLETE: a necessary step was NOT DONE | Written |
 | 2 | Usage error from the argument parser: `--connect`, `--battery` or `--env` missing, a value outside the choices, a number that does not parse, an unknown option, or two of `--interactive`, `--non-interactive` and `--sitl`. The usage goes to standard error | None |
 | 3 | `--sitl` on an endpoint that is not loopback, refused before any connection | None |
 | 3 | Profile error: a profile file or directory that is missing or does not parse, found before any connection | None |
 | 3 | Link error: a `--connect` value of no known form, no connection, or no autopilot heartbeat within `--connect-timeout` | None |
 | 3 | `--sitl` refused after the parameter download: no SITL fingerprint on the vehicle, or the propellers not confirmed off | None |
-| 3 | Interrupted with Ctrl+C | None |
+| 3 | Interrupted with Ctrl+C | None (or `.md` only if interrupted while writing) |
 
-Only a run that reaches the end writes a report: one
-`bench-signoff-<UTC time>-<battery>-<env>.md` and one `.json` in
-`--out-dir`. Every exit before that writes neither file, so an exit code of
-1 or 2 is a FAIL or an INCOMPLETE only when the two files exist.
+Only a run that finishes grading writes a report: first
+`bench-signoff-<UTC time>-<battery>-<env>.md`, then the matching `.json` in
+`--out-dir`. Exits before report writing produce neither file; an unexpected
+error or Ctrl+C during report writing can leave only the Markdown file. An exit
+code of 1 or 2 is a completed FAIL or INCOMPLETE run only when both files exist.

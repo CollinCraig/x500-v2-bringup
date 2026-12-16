@@ -199,7 +199,8 @@ def test_reference_exit_codes_cover_usage_errors_and_say_which_runs_write_a_repo
     assert "| 3 | Usage" not in table
     for code, meaning in (("0", "PASS"), ("1", "FAIL"), ("2", "INCOMPLETE")):
         assert f"| {code} | {meaning}" in table
-    assert "Every exit before that writes neither file" in table
+    assert "Exits before report writing produce neither file" in table
+    assert "leave only the Markdown file" in table
 
 
 def test_reference_makes_no_physical_promise_about_arming(repo_root):
