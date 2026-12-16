@@ -12,23 +12,26 @@ Exit codes: 0 PASS, 1 FAIL, 2 INCOMPLETE (a required step was not done), 3 usage
 A report is a flight sign-off only if `valid_for_flight_signoff` is true: verdict
 PASS, every required check present and passed, an interactive run, the
 canonical profile files of params/, no extra overlay, no simulator and no
-SIM_* parameter on the vehicle.
+SIM_* parameter on the vehicle. A vehicle that reported ARMED at any time of
+the run (heartbeat or arming notice) fails the `disarmed` check.
 """
 
 from __future__ import annotations
 
 import argparse
+import math
 import sys
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Callable, Sequence
+from typing import Callable, Mapping, Sequence
 
 from . import __version__, checks, rc
 from .checks import FAIL, PASS, SKIP, WARN, CheckResult
 from .integrity import SAFETY_RULES, check_profile_integrity, profile_overrides
 from .link import (
-    FRESH_TIMEOUT_S, MAV, MAX_HEARTBEAT_AGE_S, LinkError, LinkTimeout, MavLink, is_autopilot_heartbeat, is_loopback,
+    FRESH_TIMEOUT_S, MAV, MAX_HEARTBEAT_AGE_S, LinkError, LinkTimeout, MavLink, arming_notice, is_autopilot_heartbeat,
+    is_loopback,
 )
 from .params import ParamDiff, as_int, default_metadata_path, diff_profile, script_params_from_dir
 from .profiles import BATTERY_FILES, ENV_FILES, Profile, load_profile
@@ -66,6 +69,22 @@ ARM_CHECK_HEARTBEATS = 2
 ARM_CHECK_MIN_S = 2.0
 ARM_CHECK_TIMEOUT_S = 4.0
 
+# A flight mode is accepted only from an autopilot heartbeat that arrived
+# after the switch was held in the new position (longer than the 200 ms
+# debounce of the ArduPilot mode switch), within this time.
+MODE_CHECK_TIMEOUT_S = 3.0
+
+# Fresh proof that the vehicle is disarmed with the arm switch at DISARM,
+# before the emergency stop goes back to RUN and before the RC loss test: an
+# autopilot heartbeat and an RC_CHANNELS frame that arrive after the request.
+DISARMED_HEARTBEAT_TIMEOUT_S = MAX_HEARTBEAT_AGE_S + 1.0
+
+# RC loss: read what is queued for this long before the OFF prompt (it is
+# ignored), and need this many SYS_STATUS in a row without RC health after
+# the prompt. One stale frame from before the prompt is never the loss.
+RC_LOSS_DRAIN_S = 0.5
+RC_LOSS_CONFIRM = 2
+
 # End of the run: read what is still queued or on the way for this long
 # before the end-of-run readings, then wait this long for a heartbeat that
 # arrives after the last reading.
@@ -80,6 +99,10 @@ FINAL_REREAD_EXTRA = (
     "GPS1_TYPE", "RNGFND1_MAX", "RTL_ALT_M", "RSSI_TYPE", "RC_OPTIONS", "RC_PROTOCOLS", "BATT_MONITOR",
     "SERIAL5_PROTOCOL", "FS_EKF_THRESH",
 )
+# The very last request of the run: one parameter that was not asked for by
+# name before. Its answer can only come from an autopilot that is still there
+# after every other reading; a frame queued on the link cannot be it.
+FINAL_CHALLENGE_PREFERRED = ("SYSID_THISMAV",)
 
 
 class Ui:
@@ -298,11 +321,14 @@ def wait_for_step(link: MavLink, step: rc.SwitchStep, timeout: float, hold_s: fl
     return False, pwm
 
 
-def verify_not_armed(link: MavLink) -> list[str]:
+def verify_not_armed(link: MavLink, since_seq: int | None = None) -> list[str]:
     """After the arm switch moved with the emergency stop on: the vehicle is
     proven disarmed only by autopilot heartbeats that arrived after the move,
-    at least ARM_CHECK_HEARTBEATS of them, none armed. Missed heartbeats are
-    not "not armed"."""
+    at least ARM_CHECK_HEARTBEATS of them, none armed, and no arming notice
+    (STATUSTEXT "Arming motors") since since_seq, the prompt of the step: a
+    300 ms arm between two heartbeats shows only in the notice. Missed
+    heartbeats are not "not armed"."""
+    since = link.rx_seq if since_seq is None else since_seq
     beats: list[bool] = []
 
     def listener(msg) -> None:
@@ -314,18 +340,94 @@ def verify_not_armed(link: MavLink) -> list[str]:
         start = time.time()
         while time.time() - start < ARM_CHECK_TIMEOUT_S:
             link.pump(0.05)
-            if any(beats) or (len(beats) >= ARM_CHECK_HEARTBEATS and time.time() - start >= ARM_CHECK_MIN_S):
+            if any(beats) or link.armed_since(since) or (
+                len(beats) >= ARM_CHECK_HEARTBEATS and time.time() - start >= ARM_CHECK_MIN_S
+            ):
                 break
     finally:
         link.listeners.remove(listener)
-    if any(beats) or link.armed():
-        return ["the vehicle ARMED with the emergency stop on. Disarm now"]
+    events = link.armed_since(since)
+    if any(beats) or link.armed() or events:
+        seen = ", ".join(dict.fromkeys(what for (_, _, _, what) in events)) or "HEARTBEAT armed"
+        return [f"the vehicle ARMED with the emergency stop on ({seen}). Disarm now"]
     if len(beats) < ARM_CHECK_HEARTBEATS:
         return [
             f"armed state not proven: {len(beats)} autopilot heartbeat(s) in {ARM_CHECK_TIMEOUT_S:g} s after the arm "
             f"switch moved, need {ARM_CHECK_HEARTBEATS}"
         ]
     return []
+
+
+def same_value(a: float, b: float) -> bool:
+    """Parameter values compare as equal, NaN included (NaN != NaN)."""
+    return a == b or (isinstance(a, float) and isinstance(b, float) and math.isnan(a) and math.isnan(b))
+
+
+def param_mutations(link: MavLink, baseline: Mapping[str, float]) -> list[str]:
+    """Names of every parameter that a PARAM_VALUE since the download
+    started showed with a value other than the downloaded one, or that the
+    download did not have. Every frame counts, not only the newest value."""
+    since = link.params_download_seq or 0
+    found: dict[str, None] = {}
+    for seq, name, value in link.param_history:
+        if seq > since and (name not in baseline or not same_value(value, baseline[name])):
+            found[name] = None
+    return list(found)
+
+
+def arm_gate_problems(link: MavLink, mapping: rc.RcMapping, baseline: Mapping[str, float] | None, since_seq: int) -> list[str]:
+    """What must hold right before the arm switch moves, besides the stop
+    channel reading STOP: the arm and stop functions read back from the
+    autopilot as checked, no parameter changed since the download (a
+    PARAM_VALUE broadcast during the stop step can remove the interlock), and
+    the vehicle never reported ARMED during the switch test."""
+    problems: list[str] = []
+    wanted = {
+        f"RC{mapping.arm_channels[0]}_OPTION": rc.AUX_ARM_DISARM,
+        f"RC{mapping.estop_channels[0]}_OPTION": rc.AUX_MOTOR_ESTOP,
+    }
+    answers = link.reread_params(list(wanted), timeout=FRESH_TIMEOUT_S)
+    for name, option in wanted.items():
+        value = answers.get(name)
+        if value is None:
+            problems.append(f"{name} was not read back from the autopilot")
+        elif as_int(value) != option:
+            problems.append(f"{name} reads {value:g} on the autopilot, not {option}")
+    if baseline is not None:
+        changed = param_mutations(link, baseline)
+        if changed:
+            problems.append(
+                f"{len(changed)} parameter(s) changed since the download ({', '.join(changed[:6])}"
+                + (" ..." if len(changed) > 6 else "") + "): the switch functions are no longer the ones checked"
+            )
+    if link.armed_since(since_seq) or link.armed():
+        problems.append("the vehicle reported ARMED earlier in the switch test")
+    return problems
+
+
+def disarmed_problems(link: MavLink, arm_channel: int) -> list[str]:
+    """Fresh proof that the vehicle is disarmed and the arm switch is at
+    DISARM: an autopilot heartbeat and an RC_CHANNELS frame that both arrived
+    after this call, no armed heartbeat or arming notice since, and the arm
+    channel low. Empty when proven."""
+    since = link.rx_seq
+    problems: list[str] = []
+    if not link.heartbeat_after(since, DISARMED_HEARTBEAT_TIMEOUT_S):
+        problems.append(
+            f"no autopilot heartbeat within {DISARMED_HEARTBEAT_TIMEOUT_S:g} s: the armed state is not proven"
+        )
+    elif link.armed() or link.armed_since(since):
+        problems.append("the vehicle is ARMED")
+    pwm = None
+    try:
+        link.wait(lambda: link.last_seq.get("RC_CHANNELS", 0) > since, FRESH_TIMEOUT_S, "fresh RC_CHANNELS")
+        pwm = channel_pwm(link, arm_channel)
+    except LinkTimeout:
+        pass
+    if rc.aux_position(pwm) != "low":
+        seen = "no fresh RC_CHANNELS" if pwm is None else f"{pwm} us"
+        problems.append(f"the arm switch (CH{arm_channel}) is not at DISARM ({seen})")
+    return problems
 
 
 def interlock_on(link: MavLink, channel: int, timeout: float = 1.0) -> bool:
@@ -345,27 +447,36 @@ def run_switch_steps(
     mode: str,
     ui: Ui,
     step_timeout: float,
+    baseline: Mapping[str, float] | None = None,
 ) -> list[rc.StepResult]:
     """mode: "interactive" (operator moves the switches) or "sitl" (the tool
-    sends RC overrides to a loopback simulator).
+    sends RC overrides to a loopback simulator). baseline: the downloaded
+    parameter table.
 
-    The arm step runs only after the Motor Emergency Stop step passed, and
-    only while the stop channel still reads STOP. Otherwise the arm switch is
-    never moved (no prompt, no override): the arm test is aborted and only
-    the steps that put switches back run. A heartbeat that shows the vehicle
-    armed at any time of the switch test fails it."""
+    The arm step runs only after the Motor Emergency Stop step passed, only
+    while the stop channel still reads STOP, only while the arm and stop
+    functions read back as checked, and only if no parameter changed since
+    the download and the vehicle never reported ARMED. Otherwise the arm
+    switch is never moved (no prompt, no override): the arm test is aborted
+    and only the steps that put switches back run. The emergency stop goes
+    back to RUN only while fresh telemetry shows the vehicle disarmed and the
+    arm switch at DISARM; otherwise it stays at STOP. An armed heartbeat or
+    an arming notice at any time of the switch test fails it."""
     plan = rc.build_switch_plan(mapping)
     results: list[rc.StepResult] = []
     interlock_passed = False
     interlock_channel: int | None = None
+    stop_held = False
     armed_during: list[str] = []
     current = {"key": ""}
+    switch_seq = link.rx_seq
 
     def watch_armed(msg) -> None:
+        mtype = msg.get_type()
         if (
-            msg.get_type() == "HEARTBEAT" and is_autopilot_heartbeat(msg)
+            mtype == "HEARTBEAT" and is_autopilot_heartbeat(msg)
             and msg.base_mode & MAV.MAV_MODE_FLAG_SAFETY_ARMED
-        ):
+        ) or (mtype == "STATUSTEXT" and arming_notice(msg.text)):
             armed_during.append(current["key"])
 
     link.listeners.append(watch_armed)
@@ -375,28 +486,49 @@ def run_switch_steps(
             link.pump(1.0)
         for step in plan:
             current["key"] = step.key
-            if step.needs_interlock and not (
-                interlock_passed and interlock_channel is not None and interlock_on(link, interlock_channel)
-            ):
-                reason = (
-                    "the Motor Emergency Stop was not proven ON" if not interlock_passed
-                    else "the Motor Emergency Stop no longer reads STOP"
-                )
-                result = rc.StepResult(
-                    step, FAIL, None,
-                    f"not run: {reason}. The arm test was aborted and the arm switch was not moved, so the vehicle cannot arm",
-                    ran=False,
-                )
-                results.append(result)
-                if mode == "interactive":
-                    ui.say(f"     ABORT: {reason}. Do NOT move the arm switch. Leave it at DISARM")
-                continue
+            link.phase = f"rc_switches ({step.key})"
+            if step.needs_interlock:
+                if not interlock_passed or interlock_channel is None:
+                    problems = ["the Motor Emergency Stop was not proven ON"]
+                else:
+                    problems = arm_gate_problems(link, mapping, baseline, switch_seq)
+                    if not problems and not interlock_on(link, interlock_channel):
+                        problems = ["the Motor Emergency Stop no longer reads STOP"]
+                if problems:
+                    reason = "; ".join(problems)
+                    results.append(rc.StepResult(
+                        step, FAIL, None,
+                        f"not run: {reason}. The arm test was aborted and the arm switch was not moved, so the vehicle "
+                        "cannot arm",
+                        ran=False,
+                    ))
+                    if mode == "interactive":
+                        ui.say(f"     ABORT: {reason}. Do NOT move the arm switch. Leave it at DISARM")
+                    continue
+            if step.needs_disarmed:
+                problems = disarmed_problems(link, mapping.arm_channels[0])
+                if problems:
+                    stop_held = True
+                    reason = "; ".join(problems)
+                    results.append(rc.StepResult(
+                        step, FAIL, None,
+                        f"not run: {reason}. The Motor Emergency Stop stays at STOP",
+                        ran=False,
+                    ))
+                    if mode == "interactive":
+                        ui.say(
+                            f"     ABORT: {reason}. Leave the Motor Emergency Stop at STOP. Disarm the vehicle and put "
+                            "the arm switch at DISARM before you release it"
+                        )
+                    continue
             text_index = len(link.statustexts)
+            step_seq = link.rx_seq
             if mode == "interactive":
                 ui.say(f"  -> {step.prompt}")
             else:
                 link.rc_override_values[step.channel] = step.target_pwm()  # type: ignore[index]
             reached, pwm = wait_for_step(link, step, step_timeout if mode == "interactive" else 5.0)
+            held_seq = link.rx_seq  # the switch has been held in place since before this point
             failures: list[str] = []
             warnings: list[str] = []
             if reached and step.expect_text:
@@ -405,11 +537,22 @@ def run_switch_steps(
                 except LinkTimeout:
                     failures.append(f"no STATUSTEXT {step.expect_text!r}")
             if reached and step.expect_mode is not None:
+                expect_mode = step.expect_mode
+
+                def mode_reported() -> bool:
+                    # a cached heartbeat (indoors: LAND from position 5) never counts
+                    return (
+                        link.alive() and link.last_seq.get("AP_HEARTBEAT", 0) > held_seq
+                        and link.mode() == expect_mode
+                    )
+
                 try:
-                    link.wait(lambda: link.alive() and link.mode() == step.expect_mode, 3.0, "mode change")
+                    link.wait(mode_reported, MODE_CHECK_TIMEOUT_S, "mode change")
                 except LinkTimeout:
                     name = rc.COPTER_MODE_NAMES.get(step.expect_mode, step.expect_mode)
-                    message = f"the vehicle did not enter {name} (mode is {link.mode()})"
+                    fresh = link.last_seq.get("AP_HEARTBEAT", 0) > held_seq
+                    seen = link.mode() if fresh else "unknown: no autopilot heartbeat after the switch moved"
+                    message = f"the vehicle did not enter {name} (mode is {seen})"
                     if mode == "sitl":
                         failures.append(message)
                     elif step.expect_mode not in rc.MODES_NEEDING_POSITION:
@@ -417,7 +560,7 @@ def run_switch_steps(
                     else:
                         warnings.append(message + ": normal on a bench without a position estimate")
             if reached and step.expect_not_armed:
-                failures += verify_not_armed(link)
+                failures += verify_not_armed(link, step_seq)
             result = rc.grade_step(step, reached, pwm, failures)
             if result.status == PASS and warnings:
                 result = rc.StepResult(step, WARN, pwm, result.detail + "; " + "; ".join(warnings))
@@ -428,7 +571,11 @@ def run_switch_steps(
             if mode == "interactive":
                 ui.say(f"     {result.status}: {result.detail}")
         if mode == "sitl":
-            link.rc_override_values = rc.sitl_baseline_channels(mapping)
+            baseline_channels = rc.sitl_baseline_channels(mapping)
+            if stop_held:
+                # the vehicle is not proven disarmed: the emergency stop stays at STOP
+                baseline_channels[mapping.estop_channels[0]] = rc.AUX_TARGET_PWM["high"]
+            link.rc_override_values = baseline_channels
             link.pump(0.5)
     finally:
         link.listeners.remove(watch_armed)
@@ -445,26 +592,45 @@ def run_switch_steps(
     return results
 
 
-def step_rc_loss(link: MavLink, mode: str, ui: Ui, timeout: float) -> CheckResult:
+def step_rc_loss(link: MavLink, mode: str, ui: Ui, timeout: float, arm_channel: int | None = None) -> CheckResult:
     """Transmitter off: the autopilot must see the RC link go away, and come
     back. A CRSF receiver stops sending channel frames when the link is lost.
     A receiver that holds the last values hides the loss from the autopilot.
 
-    Only messages that arrive after each transition count: a SYS_STATUS
-    copy from before the transmitter went off is never taken for the loss.
-    On a real vehicle the return must also come from the receiver: an
+    Runs only on a vehicle that fresh telemetry shows disarmed with the arm
+    switch (arm_channel) at DISARM. What is queued before the OFF prompt is
+    read first and ignored; the receive position is taken after the prompt,
+    and the loss needs RC_LOSS_CONFIRM SYS_STATUS in a row without RC health
+    after it, so one stale frame (queued, or still in the radio) is never the
+    loss. On a real vehicle the return must also come from the receiver: an
     RC_CHANNELS frame with 8 or more channels and a receiver signal report
-    (RC overrides carry neither)."""
+    (RC overrides carry neither). An armed heartbeat or arming notice during
+    the test fails it."""
     title = RC_LOSS_TITLE
     wait_s = timeout if mode == "interactive" else 15.0
     need_receiver = mode != "sitl"
-    seen = {"phase": "", "lost": False, "back": False, "receiver": False}
+    if arm_channel is not None:
+        problems = disarmed_problems(link, arm_channel)
+        if problems:
+            if mode == "interactive":
+                ui.say("     ABORT: " + "; ".join(problems) + ". The transmitter-off test is not run")
+            return CheckResult(
+                "rc_loss", title, FAIL, "not run: the vehicle is not proven disarmed with the arm switch at DISARM",
+                problems + ["the transmitter-off test runs only on a disarmed vehicle"],
+            )
+    seen = {"phase": "", "watermark": 0, "unhealthy": 0, "lost": False, "back": False, "receiver": False}
 
     def listener(msg) -> None:
+        if link.rx_seq <= seen["watermark"]:
+            return  # read before the prompt of this phase
         mtype = msg.get_type()
         if seen["phase"] == "off" and mtype == "SYS_STATUS":
-            if not msg.onboard_control_sensors_health & checks.SYS_STATUS_RC:
-                seen["lost"] = True
+            if msg.onboard_control_sensors_health & checks.SYS_STATUS_RC:
+                seen["unhealthy"] = 0
+            else:
+                seen["unhealthy"] += 1
+                if seen["unhealthy"] >= RC_LOSS_CONFIRM:
+                    seen["lost"] = True
         elif seen["phase"] == "on":
             if mtype == "SYS_STATUS" and msg.onboard_control_sensors_health & checks.SYS_STATUS_RC:
                 seen["back"] = True
@@ -472,36 +638,47 @@ def step_rc_loss(link: MavLink, mode: str, ui: Ui, timeout: float) -> CheckResul
                 seen["receiver"] = True
 
     saved = link.rc_override_values
+    start_seq = link.rx_seq
+    link.phase = "rc_loss"
     link.listeners.append(listener)
     try:
-        seen["phase"] = "off"
+        link.pump(RC_LOSS_DRAIN_S)  # what is queued from before the OFF prompt is read here and ignored
         if mode == "interactive":
             ui.say("  -> Switch the transmitter OFF")
         else:
             link.rc_override_values = None
+        seen["watermark"] = link.rx_seq
+        seen["phase"] = "off"
         try:
             link.wait(lambda: seen["lost"], wait_s, "RC loss")
         except LinkTimeout:
             pass
         lost = seen["lost"]
-        seen["phase"] = "on"
         if mode == "interactive":
             ui.say("     " + ("RC loss seen" if lost else "RC loss NOT seen"))
             ui.say("  -> Switch the transmitter ON")
         else:
             link.rc_override_values = saved
+        seen["watermark"] = link.rx_seq
+        seen["phase"] = "on"
         try:
             link.wait(lambda: seen["back"] and (seen["receiver"] or not need_receiver), wait_s, "RC back")
         except LinkTimeout:
             pass
     finally:
         link.listeners.remove(listener)
+    armed = link.armed_since(start_seq)
+    if armed:
+        return CheckResult(
+            "rc_loss", title, FAIL, "the vehicle reported ARMED during the transmitter-off test",
+            [what for (_, _, _, what) in armed[:5]] + ["disarm now; the test never arms the vehicle"],
+        )
     if not lost:
         return CheckResult(
             "rc_loss", title, FAIL, "the autopilot still saw RC input with the transmitter off",
             [
                 "the receiver must stop its output on link loss: CRSF does, a PWM receiver needs failsafe No Pulses (docs/05)",
-                "only a SYS_STATUS that arrived after the transmitter was switched off counts",
+                f"only SYS_STATUS that arrived after the OFF prompt counts, {RC_LOSS_CONFIRM} in a row without RC health",
             ],
         )
     if not seen["back"]:
@@ -578,7 +755,7 @@ def step_rc(link: MavLink, vehicle_params: dict, mode: str, ui: Ui, args) -> lis
             results.append(CheckResult("rc_switches", title, SKIP, "operator did not confirm that the propellers are off", data=data))
             results.append(rc_loss_not_run("the propellers were not confirmed off"))
             return results
-    step_results = run_switch_steps(link, mapping, mode, ui, args.step_timeout)
+    step_results = run_switch_steps(link, mapping, mode, ui, args.step_timeout, baseline=vehicle_params)
     graded = [r for r in step_results if not r.step.restore]
     status = checks.worst([r.status for r in step_results])
     data["steps"] = [
@@ -590,22 +767,54 @@ def step_rc(link: MavLink, vehicle_params: dict, mode: str, ui: Ui, args) -> lis
     aborted = [r.step.key for r in step_results if not r.ran]
     data["aborted"] = aborted
     summary = f"{passed} of {len(graded)} switch positions verified"
-    if aborted:
-        summary += ", arm test ABORTED (emergency stop not proven ON)"
+    if any(r.step.needs_interlock for r in step_results if not r.ran):
+        summary += ", arm test ABORTED (the arm switch was not moved)"
+    if any(r.step.needs_disarmed for r in step_results if not r.ran):
+        summary += ", emergency stop HELD at STOP (vehicle not proven disarmed with the arm switch at DISARM)"
     results.append(CheckResult("rc_switches", title, status, summary, details, data))
     if aborted:
-        results.append(rc_loss_not_run("the switch test was aborted before the arm step"))
+        results.append(rc_loss_not_run("the switch test was aborted: " + ", ".join(aborted) + " not run"))
     elif args.skip_rc_loss:
         results.append(CheckResult(
             "rc_loss", RC_LOSS_TITLE, SKIP, "not run: --skip-rc-loss",
             ["the transmitter-off failsafe test was skipped on request: run it before a flight sign-off"],
         ))
     else:
-        results.append(step_rc_loss(link, mode, ui, args.step_timeout))
+        results.append(step_rc_loss(link, mode, ui, args.step_timeout, arm_channel=mapping.arm_channels[0]))
     return results
 
 
+def nonfinite_ekf(link: MavLink) -> list[str]:
+    """Every NaN or infinite EKF_STATUS_REPORT field of the run so far, as
+    "field (count)", the end-of-run collection included."""
+    counts: dict[str, int] = {}
+    for _, _, what in link.nonfinite:
+        if what.startswith("EKF_STATUS_REPORT."):
+            name = what.split(".", 1)[1]
+            counts[name] = counts.get(name, 0) + 1
+    return [f"{name} ({count})" for name, count in sorted(counts.items())]
+
+
+def with_nonfinite_ekf(result: CheckResult, link: MavLink) -> CheckResult:
+    """The EKF result, failed if any EKF_STATUS_REPORT of the run had a NaN
+    or infinite field (every field, not only the graded variances)."""
+    bad = nonfinite_ekf(link)
+    if not bad:
+        return result
+    detail = (
+        "EKF_STATUS_REPORT with a field that is not a number during the run: " + ", ".join(bad)
+        + ": the EKF is not healthy"
+    )
+    if detail in result.details:
+        return result
+    return CheckResult(result.id, result.title, FAIL, result.summary, [*result.details, detail], result.data)
+
+
 def step_ekf(link: MavLink, env: str, threshold: float, settle: float, allow_no_gps: bool) -> CheckResult:
+    """The newest EKF_STATUS_REPORT: flags and every variance field (velocity,
+    position, compass graded against FS_EKF_THRESH; terrain altitude and
+    airspeed must be real numbers). Any EKF_STATUS_REPORT of the run with a
+    NaN or infinite field fails it; the end of the run grades it again."""
     title = "EKF status (EKF_STATUS_REPORT)"
 
     def evaluate() -> CheckResult:
@@ -618,16 +827,20 @@ def step_ekf(link: MavLink, env: str, threshold: float, settle: float, allow_no_
             "pos_vert": msg.pos_vert_variance,
             "compass": msg.compass_variance,
         }
-        return checks.check_ekf(msg.flags, variances, env, threshold, allow_no_gps)
+        finite_only = {
+            "terrain_alt": msg.terrain_alt_variance,
+            "airspeed": getattr(msg, "airspeed_variance", 0.0),
+        }
+        return checks.check_ekf(msg.flags, variances, env, threshold, allow_no_gps, finite_only)
 
     deadline = time.time() + settle
     result = evaluate()
     if not checks.ekf_threshold_valid(threshold):
-        return result  # FS_EKF_THRESH switches the EKF check off: waiting does not fix that
+        return with_nonfinite_ekf(result, link)  # FS_EKF_THRESH switches the EKF check off: waiting does not fix that
     while result.status == FAIL and time.time() < deadline:
         link.pump(1.0)
         result = evaluate()
-    return result
+    return with_nonfinite_ekf(result, link)
 
 
 def step_prearm(link: MavLink, listen_s: float = 6.0, cycles: int = 2) -> CheckResult:
@@ -660,12 +873,19 @@ class FinalEvidence:
     drain_seq: int  # receive position when the drain began
     reread_wanted: list[str] = field(default_factory=list)
     reread: dict[str, float] = field(default_factory=dict)  # answers to PARAM_REQUEST_READ sent after the drain
+    status_watermark: int | None = None  # receive position after the second drain, when the last SYS_STATUS was asked for
     final_status_seq: int | None = None  # receive position of the SYS_STATUS that answered the last request
     heartbeat_after: bool = False  # an autopilot heartbeat arrived after the last reading
+    challenge_wanted: list[str] = field(default_factory=list)  # the very last request of the run
+    challenge: dict[str, float] = field(default_factory=dict)  # its answers
 
     @property
     def reread_missing(self) -> list[str]:
         return [name for name in self.reread_wanted if name not in self.reread]
+
+    @property
+    def challenge_missing(self) -> list[str]:
+        return [name for name in self.challenge_wanted if name not in self.challenge]
 
 
 def final_reread_names(vehicle_params: dict, script_names: Sequence[str]) -> list[str]:
@@ -674,13 +894,32 @@ def final_reread_names(vehicle_params: dict, script_names: Sequence[str]) -> lis
     return sorted(name for name in names if name in vehicle_params)
 
 
-def collect_final_evidence(link: MavLink, reread_names: Sequence[str]) -> FinalEvidence:
+def final_challenge_names(vehicle_params: Mapping[str, float], reread_names: Sequence[str]) -> list[str]:
+    """One parameter of the downloaded table that the run does not ask for
+    by name before the very end (not in the re-read)."""
+    reread = set(reread_names)
+    for name in (*FINAL_CHALLENGE_PREFERRED, *sorted(vehicle_params)):
+        if name in vehicle_params and name not in reread:
+            return [name]
+    return []
+
+
+def collect_final_evidence(
+    link: MavLink, reread_names: Sequence[str], challenge_names: Sequence[str] = (),
+) -> FinalEvidence:
     """1. Drain: read what is still queued or on the way (a late script fault,
     a sagging pack, a parameter change). 2. Ask for fresh FENCE_STATUS and
     SYS_STATUS. 3. Read every safety setting again: the answers can only come
-    from an autopilot that is still there. 4. A last SYS_STATUS, then wait
-    for a heartbeat that arrives after it."""
-    evidence = FinalEvidence(drain_seq=link.rx_seq, reread_wanted=list(reread_names))
+    from an autopilot that is still there. 4. Drain again, so that SYS_STATUS
+    and heartbeats queued before the vehicle answered (a radio buffer) are
+    read, then ask for a last SYS_STATUS: only one that arrives after that
+    point counts. 5. Wait for a heartbeat after it. 6. Last of all, ask for a
+    parameter that was not asked for by name before (challenge_names): a
+    vehicle that is gone cannot answer it, whatever is still queued."""
+    link.phase = "final"
+    evidence = FinalEvidence(
+        drain_seq=link.rx_seq, reread_wanted=list(reread_names), challenge_wanted=list(challenge_names),
+    )
     link.pump(FINAL_DRAIN_S)
     if not link.alive():
         return evidence  # silent link: nothing below can be answered
@@ -689,9 +928,15 @@ def collect_final_evidence(link: MavLink, reread_names: Sequence[str]) -> FinalE
     link.request_fresh("SYS_STATUS")
     if reread_names:
         evidence.reread = link.reread_params(reread_names)
+    link.pump(FINAL_DRAIN_S)
+    evidence.status_watermark = link.rx_seq
     if link.request_fresh("SYS_STATUS") is not None:
-        evidence.final_status_seq = link.last_seq.get("SYS_STATUS")
+        seq = link.last_seq.get("SYS_STATUS", 0)
+        if seq > evidence.status_watermark:
+            evidence.final_status_seq = seq
     evidence.heartbeat_after = link.heartbeat_after(link.rx_seq, FINAL_HEARTBEAT_TIMEOUT_S)
+    if challenge_names:
+        evidence.challenge = link.reread_params(challenge_names, timeout=FRESH_TIMEOUT_S)
     return evidence
 
 
@@ -719,7 +964,11 @@ def step_battery(link: MavLink, params: dict, evidence: FinalEvidence) -> CheckR
 
 
 def step_scripts(link: MavLink) -> CheckResult:
-    faults = checks.script_fault_texts([text for (_, _, text) in link.statustexts])
+    """Every STATUSTEXT of the run (the end-of-run collection and chunked
+    texts that never finished included), graded with its severity, the alive
+    counters, and every NAMED_VALUE_FLOAT for NaN or infinity."""
+    texts = [(severity, text) for (_, severity, text) in link.statustexts] + link.incomplete_texts()
+    faults = checks.script_fault_texts(texts)
     counters: dict[str, checks.AliveCounter | None] = {}
     for name in checks.SCRIPT_ALIVE_COUNTERS:
         count = link.named_count.get(name, 0)
@@ -733,8 +982,9 @@ def step_scripts(link: MavLink) -> CheckResult:
             advances=advances,
             advance_age_s=round(link.age("NAMED_RISE:" + name), 2) if advances else None,
             decreases=link.named_decreases.get(name, 0),
+            nonfinite=link.named_nonfinite.get(name, 0),
         )
-    return checks.check_scripts(faults, counters)
+    return checks.check_scripts(faults, counters, dict(link.named_nonfinite))
 
 
 def step_params_final(
@@ -743,19 +993,21 @@ def step_params_final(
     """The parameter table at the end of the run (download plus every
     PARAM_VALUE since, the end-of-run re-read included) must still be the one
     that was diffed. A value that changed and changed back during the run
-    fails too: every PARAM_VALUE after the download is kept."""
+    fails too: every PARAM_VALUE since the download started is kept, frame by
+    frame, so a change and its undo in one receive batch (even inside the
+    download) is found."""
     title = "Parameters unchanged at the end of the run"
     if not downloaded:
         return CheckResult("params_final", title, FAIL, "no parameter table was downloaded")
     final = dict(link.params)
     changed = sorted(
         name for name in set(downloaded) | set(final)
-        if name not in final or name not in downloaded or final[name] != downloaded[name]
+        if name not in final or name not in downloaded or not same_value(final[name], downloaded[name])
     )
-    since = link.params_complete_seq or 0
+    since = link.params_download_seq or 0
     excursions: dict[str, list[float]] = {}
     for seq, name, value in link.param_history:
-        if seq > since and name not in changed and (name not in downloaded or value != downloaded[name]):
+        if seq > since and name not in changed and (name not in downloaded or not same_value(value, downloaded[name])):
             excursions.setdefault(name, []).append(value)
     transient = sorted(excursions)
     missing = evidence.reread_missing
@@ -806,12 +1058,17 @@ def step_link_final(link: MavLink, evidence: FinalEvidence) -> CheckResult:
         "heartbeat_after_last_reading": evidence.heartbeat_after,
         "reread_answered": len(evidence.reread),
         "reread_wanted": len(evidence.reread_wanted),
+        "final_challenge": evidence.challenge_wanted,
+        "final_challenge_answered": not evidence.challenge_missing,
         "foreign_senders": {f"{sysid}/{compid}": count for (sysid, compid), count in sorted(link.foreign.items())},
         "security": link.security_summary(),
     }
     problems: list[str] = []
     if evidence.final_status_seq is None:
-        problems.append(f"no SYS_STATUS answered the last request within {FRESH_TIMEOUT_S:g} s")
+        problems.append(
+            f"no SYS_STATUS answered the last request within {FRESH_TIMEOUT_S:g} s "
+            "(frames queued before it were drained first and do not count)"
+        )
     if missing:
         problems.append(
             f"{len(missing)} of {len(evidence.reread_wanted)} parameter(s) not answered at the end of the run: "
@@ -821,6 +1078,12 @@ def step_link_final(link: MavLink, evidence: FinalEvidence) -> CheckResult:
         problems.append(
             f"no autopilot heartbeat arrived after the last reading (waited {FINAL_HEARTBEAT_TIMEOUT_S:g} s): "
             "messages still queued on the link can come from a vehicle that is gone"
+        )
+    if evidence.challenge_missing:
+        problems.append(
+            f"the autopilot did not answer the last request of the run (PARAM_REQUEST_READ "
+            f"{', '.join(evidence.challenge_missing)}), sent after every other reading: frames still queued on the "
+            "link can come from a vehicle that is gone"
         )
     if not link.alive():
         problems.append(f"last autopilot heartbeat {_age_text(hb_age)} (limit {MAX_HEARTBEAT_AGE_S:g} s)")
@@ -838,8 +1101,40 @@ def step_link_final(link: MavLink, evidence: FinalEvidence) -> CheckResult:
     return CheckResult(
         "link", title, PASS,
         f"autopilot {sysid}/{compid}: {len(evidence.reread)} parameters answered at the end, "
-        "heartbeat after the last reading",
+        "heartbeat after the last reading, last request answered",
         data=data,
+    )
+
+
+def step_disarmed(link: MavLink, evidence: FinalEvidence) -> CheckResult:
+    """The vehicle never armed: no autopilot heartbeat with the armed flag
+    and no arming notice (STATUSTEXT "Arming motors") at any time of the
+    run, and the heartbeat after the last reading shows it disarmed."""
+    title = "Vehicle disarmed for the whole run (heartbeats, arming notices)"
+    events = list(link.armed_events)
+    phases = list(dict.fromkeys(phase or "start" for (_, _, phase, _) in events))
+    data = {
+        "autopilot_heartbeats": link.ap_heartbeats,
+        "armed_events": len(events),
+        "armed_phases": phases,
+        "armed_at_end": link.armed(),
+    }
+    problems: list[str] = []
+    if events:
+        problems.append(
+            f"the vehicle reported ARMED {len(events)} time(s) during the run, in: {', '.join(phases)}. "
+            "A props-off bench run never arms"
+        )
+        problems += [f"{phase or 'start'}: {what}" for (_, _, phase, what) in events[:5]]
+    if not evidence.heartbeat_after:
+        problems.append("no autopilot heartbeat after the last reading: the armed state at the end is not proven")
+    elif link.armed():
+        problems.append("the vehicle is ARMED at the end of the run. Disarm now")
+    if problems:
+        return CheckResult("disarmed", title, FAIL, "the vehicle was not disarmed for the whole run", problems, data)
+    return CheckResult(
+        "disarmed", title, PASS,
+        f"disarmed in all {link.ap_heartbeats} autopilot heartbeats, no arming notice", data=data,
     )
 
 
@@ -908,10 +1203,12 @@ def run(args, ui: Ui | None = None, link_factory: Callable[..., MavLink] = MavLi
             ui.say(f"         {detail}")
 
     try:
+        link.phase = "start"
         record(integrity)
         request_streams(link)
         record(step_firmware(link))
 
+        link.phase = "parameters"
         ui.say("reading parameters ...")
         try:
             vehicle_params = link.fetch_all_params()
@@ -930,21 +1227,35 @@ def run(args, ui: Ui | None = None, link_factory: Callable[..., MavLink] = MavLi
             record(checks.check_params(diffs, len(expected), len(vehicle_params), script_names))
             record(checks.check_calibration(vehicle_params))
 
+        link.phase = "sensors"
         request_streams(link)
         for result in step_mtf(link, expected, args.sensor_window):
             record(result)
 
+        link.phase = "rc"
         for result in step_rc(link, vehicle_params, mode, ui, args):
             record(result)
 
         # 0 is not replaced by the default: FS_EKF_THRESH 0 switches the check off and fails it
         threshold = vehicle_params.get("FS_EKF_THRESH", 0.8)
+        link.phase = "ekf"
         record(step_ekf(link, args.env, threshold, args.settle, args.allow_no_gps))
+        link.phase = "prearm"
         record(step_prearm(link))
 
         # End of the run: drain what is still on the way, read again, prove
-        # the link with a heartbeat after the last reading. Only then grade.
-        evidence = collect_final_evidence(link, final_reread_names(vehicle_params, script_names))
+        # the link with a heartbeat after the last reading and an answer to a
+        # last request. Only then grade.
+        reread = final_reread_names(vehicle_params, script_names)
+        evidence = collect_final_evidence(link, reread, final_challenge_names(vehicle_params, reread))
+        # the EKF again: a NaN that arrived in the end-of-run collection fails it
+        for index, result in enumerate(results):
+            if result.id == "ekf":
+                regraded = with_nonfinite_ekf(result, link)
+                if regraded is not result:
+                    results[index] = regraded
+                    ui.say(f"[{regraded.status:4}] {regraded.title}: graded again at the end of the run")
+                    ui.say(f"         {regraded.details[-1]}")
         # the live table: the download plus every PARAM_VALUE since, the re-read included
         final_params = dict(link.params) if vehicle_params else {}
         record(step_fence(link, final_params, args.env, evidence))
@@ -953,6 +1264,7 @@ def run(args, ui: Ui | None = None, link_factory: Callable[..., MavLink] = MavLi
         record(step_battery(link, final_params, evidence))
         record(step_params_final(expected, vehicle_params, diffs, link, evidence))
         record(step_link_final(link, evidence))
+        record(step_disarmed(link, evidence))
     finally:
         link.rc_override_values = None
         link.close()

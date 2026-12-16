@@ -19,7 +19,7 @@ STATUS_MARK = {"PASS": "PASS", "WARN": "WARN", "FAIL": "FAIL", "SKIP": "NOT DONE
 # list is never one.
 MANDATORY_CHECKS = (
     "profile", "firmware", "params", "calibration", "mtf_range", "mtf_flow", "rc_link", "rc_switches", "rc_loss",
-    "ekf", "prearm", "fence", "failsafes", "scripts", "battery", "params_final", "link",
+    "ekf", "prearm", "fence", "failsafes", "scripts", "battery", "params_final", "link", "disarmed",
 )
 # A WARN is a passed check with a finding that the operator accepts in
 # writing (for example the hardware safety switch on the bench).

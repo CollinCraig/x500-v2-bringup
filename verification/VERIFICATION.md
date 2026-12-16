@@ -39,6 +39,39 @@ counts). The SITL scenarios were not run again: the watchdog scenario
 (section 4.2) and the preflight scenario (section 5) must be run again on a
 SITL binary before relying on them.
 
+Status on 2026-12-16, third change: a second blind review (GPT-6.3 Astra) of
+`77b5fad` found three P0 and nine P1 gaps in the bench sign-off. All are
+fixed on branch `fix/mythos-bringup-safety`. The round 2 section of
+`tests/test_astra_regressions.py` reproduces each counterexample: it fails
+on `77b5fad` and passes after the fix. In short:
+
+- ARM is never prompted or sent after a parameter changed since the
+  download (a `PARAM_VALUE` that sets `RC7_OPTION,0` during the stop step),
+  or unless the autopilot reads back the arm and stop functions.
+- The emergency stop is never released, and the transmitter-off test never
+  runs, unless a fresh heartbeat shows the vehicle disarmed and a fresh RC
+  frame shows CH5 at DISARM.
+- Every armed heartbeat and every "Arming motors" message of the whole run
+  is kept. A new mandatory check, `disarmed`, fails on any of them and on a
+  vehicle that is armed at the end, so such a run is never a sign-off.
+- RC loss needs two SYS_STATUS in a row without RC health after the OFF
+  prompt, after the queue was read. RSSI 255 (unknown) is not a receiver
+  signal.
+- A flight mode counts only from a heartbeat that arrived after the switch
+  was held in the new position.
+- The end of the run reads the queue again before the last SYS_STATUS
+  request, and the very last request reads a parameter that was not asked
+  for by name before.
+- A WDG: or SBG: message at ERROR or worse is a script fault. Every EKF
+  variance field and every NAMED_VALUE_FLOAT must be a real number for the
+  whole run, the end-of-run collection included.
+- Signed frames are counted from the header flag.
+- A parameter that changes and changes back inside one receive batch of the
+  download fails.
+
+The offline tests were run on this change. The SITL scenarios were not run
+again.
+
 ## 1. Environment
 
 | Item | Value |
@@ -356,9 +389,12 @@ What the preflight tool can and cannot prove about who sent a frame:
   not find a sender that controls the link and keeps the sequence and the
   time stamps in step.
 - The report records whether the frames carried a MAVLink 2 signature
-  (`link_security` in the JSON, and a note in the Markdown). The tool holds
-  no signing key, so it never verifies a signature, and the report says so
-  (`signatures_verified: false`). It never claims an authenticated sender.
+  (`link_security` in the JSON, and a note in the Markdown), from the signed
+  flag in the frame header (bit 0 of `incompat_flags`). pymavlink's
+  `get_signed()` is true only after a check with a key, so the tool does not
+  use it. The tool holds no signing key, so it never verifies a signature,
+  and the report says so (`signatures_verified: false`). It never claims an
+  authenticated sender.
 - Only MAVLink 2 signing with a key on the autopilot and on the ground side
   authenticates the sender. Until that is set up, a bench sign-off assumes
   that nothing else on the link is hostile.

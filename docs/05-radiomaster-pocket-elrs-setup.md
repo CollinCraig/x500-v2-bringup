@@ -166,18 +166,35 @@ ALT_HOLD and LAND need no position: if the autopilot refuses one of them
 (indoors, the LAND position while the vehicle stays in GUIDED), that is a
 failure.
 
-The arm step runs only after the emergency stop step passed, and only while
-a fresh RC frame still shows CH7 at STOP. Otherwise the tool aborts the arm
-test: it does not ask you to move the arm switch, and the report fails.
-The tool also needs at least two autopilot heartbeats after the arm switch
-moved, none of them armed. Lost heartbeats are a failure, not a pass.
+The arm step runs only after the emergency stop step passed, only while a
+fresh RC frame still shows CH7 at STOP, only while the autopilot reads back
+`RC5_OPTION,153` and `RC7_OPTION,31`, and only if no parameter changed since
+the download and the vehicle never reported ARMED. Otherwise the tool
+aborts the arm test: it does not ask you to move the arm switch, and the
+report fails. The tool also needs at least two autopilot heartbeats after
+the arm switch moved, none of them armed, and no "Arming motors" message
+(a short arm between two heartbeats shows only there). Lost heartbeats are
+a failure, not a pass.
+
+The emergency stop goes back to RUN only when a fresh heartbeat shows the
+vehicle disarmed and a fresh RC frame shows CH5 at DISARM. Otherwise the
+tool tells you to leave CH7 at STOP, does not run the transmitter-off test,
+and the report fails.
+
+A flight mode counts only when an autopilot heartbeat that arrived after
+the switch was held in the new position shows it. Indoors, positions 5 and
+6 are both LAND: an older heartbeat from position 5 does not prove
+position 6.
 
 `PROPS OFF` must be typed at a terminal. With standard input from a pipe or
 a file, the switch test is not run.
 
-The transmitter-off test counts only messages that arrive after each
-prompt. When the transmitter is back on, the autopilot must also report
-RC_CHANNELS with 8 or more channels and a receiver signal (RSSI above 0).
+The transmitter-off test runs only on a vehicle that is proven disarmed
+with CH5 at DISARM. It first reads what is still queued and ignores it,
+then counts only messages that arrive after each prompt: the loss needs two
+SYS_STATUS in a row without RC health. When the transmitter is back on, the
+autopilot must also report RC_CHANNELS with 8 or more channels and a
+receiver signal (RSSI 1 to 254: 0 is no signal and 255 means unknown).
 MAVLink RC overrides on a channel count left over from the receiver fail
 the RC link check and the transmitter-off test.
 

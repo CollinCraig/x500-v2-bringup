@@ -128,8 +128,10 @@ rangefinder and optical flow messages, RC link (from the receiver, not from
 RC overrides), 13 switch positions (arm, 6 flight modes, Motor Emergency
 Stop, EKF source), RC loss, EKF status, pre-arm state (two runs of the
 pre-arm checks), geofence, failsafes, Lua scripts (no fault message, both
-alive counters running), battery voltage, parameters unchanged at the end
-of the run, and the link still alive at the end.
+alive counters running, no NaN in any script value), battery voltage,
+parameters unchanged at the end of the run, the link still alive at the
+end, and the vehicle disarmed for the whole run (no armed heartbeat and no
+"Arming motors" notice at any time).
 
 The tool listens only to the autopilot it locked onto (system and component
 ID of the first autopilot heartbeat). Messages from other senders are
@@ -141,14 +143,18 @@ heartbeat is older than 3 s, the check FAILS: a copy from earlier in the run
 is never used.
 
 The end of the run is read before it is graded: the tool reads what is
-still on the way, asks for fresh status, reads every safety parameter again
-and waits for an autopilot heartbeat that arrives after the last reading.
-A parameter that changed during the run, even one that changed back, fails.
+still on the way, asks for fresh status, reads every safety parameter
+again, reads what is queued once more, asks for a last status and waits for
+an autopilot heartbeat that arrives after it. The last request of the run
+reads one parameter that was not asked for by name before: a vehicle that
+is gone cannot answer it, whatever is still queued on the link. A parameter
+that changed during the run, even one that changed back inside one receive
+batch of the download, fails.
 
 On an unsigned MAVLink link the system and component IDs are the only
 sender identity, and any device on the link can forge them. The report
-says whether the frames carried a MAVLink 2 signature; the tool holds no
-key and never verifies one. See the threat boundary in
+says whether the frames carried a MAVLink 2 signature (the signed flag in
+the frame header); the tool holds no key and never verifies one. See the threat boundary in
 `verification/VERIFICATION.md`.
 
 A report is a flight sign-off only if `valid_for_flight_signoff` is true in

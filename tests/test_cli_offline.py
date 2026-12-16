@@ -81,7 +81,7 @@ def test_interactive_full_pass_writes_both_reports(bench):
     checks = by_id(data)
     assert [c["id"] for c in data["checks"]] == [
         "profile", "firmware", "params", "calibration", "mtf_range", "mtf_flow", "rc_link", "rc_switches", "rc_loss",
-        "ekf", "prearm", "fence", "failsafes", "scripts", "battery", "params_final", "link",
+        "ekf", "prearm", "fence", "failsafes", "scripts", "battery", "params_final", "link", "disarmed",
     ]
     assert [c["id"] for c in data["checks"]] == cli.REQUIRED_CHECKS
     assert data["signoff_blockers"] == []
@@ -92,7 +92,7 @@ def test_interactive_full_pass_writes_both_reports(bench):
     assert checks["rc_switches"]["summary"] == "13 of 13 switch positions verified"
     assert checks["rc_loss"]["status"] == "PASS"
     assert checks["prearm"]["status"] == "WARN"  # only the safety switch
-    assert data["counts"] == {"PASS": 16, "WARN": 1, "FAIL": 0, "SKIP": 0}
+    assert data["counts"] == {"PASS": 17, "WARN": 1, "FAIL": 0, "SKIP": 0}
     md_files = sorted(bench.out_dir.glob("bench-signoff-*-zeee-outdoor.md"))
     json_files = sorted(bench.out_dir.glob("bench-signoff-*-zeee-outdoor.json"))
     assert len(md_files) == 1 and len(json_files) == 1

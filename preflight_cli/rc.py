@@ -134,6 +134,7 @@ class SwitchStep:
     restore: bool = False  # a step that only puts a switch back
     interlock: bool = False  # the Motor Emergency Stop ON step: it must pass before the arm switch is touched
     needs_interlock: bool = False  # the arm step: never run unless the interlock step passed
+    needs_disarmed: bool = False  # releases the emergency stop: never run unless fresh telemetry shows DISARMED and the arm switch at DISARM
 
     def target_pwm(self) -> int:
         if self.kind == "mode":
@@ -210,7 +211,9 @@ def build_switch_plan(mapping: RcMapping) -> list[SwitchStep]:
     is tested: ArduPilot refuses to arm while the motors are emergency
     stopped, so the arm switch is proven without arming. The arm step needs
     the interlock step: if the emergency stop is not proven ON, the arm
-    switch is never moved (the CLI aborts the arm test)."""
+    switch is never moved (the CLI aborts the arm test). The emergency stop
+    goes back to RUN only while fresh telemetry shows the vehicle disarmed
+    and the arm switch at DISARM: otherwise it stays at STOP."""
     if not mapping.ok:
         raise ValueError("RC mapping has problems: " + "; ".join(mapping.problems))
     arm = mapping.arm_channels[0]
@@ -256,7 +259,10 @@ def build_switch_plan(mapping: RcMapping) -> list[SwitchStep]:
             expect_not_armed=True, needs_interlock=True,
         ),
         SwitchStep("arm_back", arm, "aux", "low", f"Arm switch (CH{arm}) back to DISARM", restore=True),
-        SwitchStep("estop_back", estop, "aux", "low", f"Motor Emergency Stop switch (CH{estop}) back to RUN (off)", restore=True),
+        SwitchStep(
+            "estop_back", estop, "aux", "low", f"Motor Emergency Stop switch (CH{estop}) back to RUN (off)",
+            restore=True, needs_disarmed=True,
+        ),
     ]
     return steps
 

@@ -1,12 +1,17 @@
-"""Regression tests for the blind GPT-6.3 Astra review of the bench sign-off
-(P0, P1-2 to P1-11). Each test names the finding and reproduces the exact
-counterexample of the review. The CLI tests run the real tool against
-tests/fake_vehicle.py with virtual time; the Lua tests run the scripts in
-tests/lua_sim.py.
+"""Regression tests for the blind GPT-6.3 Astra reviews of the bench sign-off.
+Each test names the finding and reproduces the exact counterexample of the
+review. The CLI tests run the real tool against tests/fake_vehicle.py with
+virtual time; the Lua tests run the scripts in tests/lua_sim.py.
 
-Every test in this file fails on the tool before the fix (4b28192) and
-passes after it, except where its docstring says "guard": a guard checks
-that the fix did not break the normal case.
+Round 1 (P0, P1-2 to P1-11): every test fails on the tool before that fix
+(4b28192) and passes after it.
+
+Round 2 (R2 P0-1 to P0-3, R2 P1-4 to P1-12, at the end of this file): every
+test fails on 77b5fad and passes after the fix.
+
+A test whose docstring says "guard" checks that a fix did not break the
+normal case. Guards that call a function the fix added cannot run on the
+old code; the others pass before and after.
 """
 
 from __future__ import annotations
@@ -1085,3 +1090,563 @@ def test_p1_11_parameter_changed_without_a_broadcast_is_found_at_the_end(bench):
     assert by_id(data)["params_final"]["status"] == FAIL
     assert by_id(data)["failsafes"]["status"] == FAIL
     assert data["valid_for_flight_signoff"] is False
+
+
+# =============================================================================
+# Round 2: blind Astra review of 77b5fad
+# =============================================================================
+
+
+def say_lines(ui: Operator, prefix: str) -> list[str]:
+    return [line for line in ui.lines if line.startswith(prefix)]
+
+
+def stop_release_prompts(ui: Operator) -> list[str]:
+    return [
+        line for line in ui.lines
+        if line.startswith("  -> Motor Emergency Stop switch") and "back to RUN" in line
+    ]
+
+
+def param_value(vehicle: FakeVehicle, name: str, value: float):
+    return vehicle.vehicle_tx.param_value_encode(
+        name.encode("ascii"), float(value), MAV.MAV_PARAM_TYPE_REAL32, len(vehicle.params), 0
+    )
+
+
+# -----------------------------------------------------------------------------
+# R2 P0-1: a critical parameter that changed during the stop step aborts ARM
+# -----------------------------------------------------------------------------
+
+
+class InterlockRemovedVehicle(WatchedVehicle):
+    """While the Motor Emergency Stop goes to STOP, something on the vehicle
+    (a script, a second ground station) sets RC7_OPTION to 0 and the
+    autopilot broadcasts the PARAM_VALUE. CH7 still reads STOP, but it no
+    longer stops anything: ARM arms."""
+
+    def __init__(self, clock, params) -> None:
+        super().__init__(clock, params)
+        self.stop_channel = self.channel_for(rc.AUX_MOTOR_ESTOP)
+        self.tampered = False
+
+    def _update_switches(self) -> None:
+        if not self.tampered:
+            _, channels = self._rc_values()
+            if rc.aux_position(channels.get(self.stop_channel)) == "high":
+                self.tampered = True
+                name = f"RC{self.stop_channel}_OPTION"
+                self.params[name] = 0.0
+                self._send(param_value(self, name, 0.0))
+        super()._update_switches()
+
+
+def test_r2_p0_1_interlock_parameter_removed_during_the_stop_step_aborts_before_the_arm_prompt(
+    monkeypatch, tmp_path
+):
+    bench = Bench(monkeypatch, tmp_path, vehicle_cls=InterlockRemovedVehicle)
+    code, data = bench.run("--opendroneid", "--interactive")
+    assert bench.vehicle.tampered  # RC7_OPTION 0 was broadcast during the stop step
+    assert bench.vehicle.ever_armed is False
+    assert arm_prompts(bench.ui) == []
+    arm = steps_of(data)["arm_high"]
+    assert arm["status"] == FAIL and arm["detail"].startswith("not run")
+    assert "RC7_OPTION" in arm["detail"]
+    assert by_id(data)["rc_switches"]["status"] == FAIL
+    assert by_id(data)["rc_loss"]["status"] == SKIP
+    assert code == 1 and data["valid_for_flight_signoff"] is False
+
+
+def test_r2_p0_1_sitl_interlock_parameter_removed_never_sends_an_arm_override(monkeypatch, tmp_path):
+    params = {**vehicle_params(), **SITL_PARAMS}
+    bench = Bench(monkeypatch, tmp_path, params, vehicle_cls=InterlockRemovedVehicle)
+    bench.vehicle.tx_on = False
+    code, data = bench.run("--opendroneid", "--sitl", "--props-off", connect=LOOPBACK)
+    arm = bench.vehicle.channel_for(rc.AUX_ARM_DISARM)
+    assert bench.vehicle.tampered
+    assert bench.vehicle.ever_armed is False
+    assert bench.vehicle.override_max.get(arm, 0) < 1700  # ARM (high) was never sent
+    assert steps_of(data)["arm_high"]["detail"].startswith("not run")
+
+
+# -----------------------------------------------------------------------------
+# R2 P0-2: the emergency stop is never released while armed or with CH5 at ARM
+# -----------------------------------------------------------------------------
+
+
+class DisarmIgnoredVehicle(WatchedVehicle):
+    """Arms with the stop on (no interlock) and ignores the arm switch going
+    back to DISARM: it stays armed."""
+
+    def __init__(self, clock, params) -> None:
+        super().__init__(clock, params)
+        self.estop_interlock = False
+
+    def _update_switches(self) -> None:
+        armed = self.armed
+        super()._update_switches()
+        if armed and not self.armed:
+            self.armed = True  # the disarm did not happen
+            self._heartbeat()
+
+
+def test_r2_p0_2_stop_is_not_released_while_the_vehicle_is_armed(monkeypatch, tmp_path):
+    bench = Bench(monkeypatch, tmp_path, vehicle_cls=DisarmIgnoredVehicle)
+    code, data = bench.run("--opendroneid", "--interactive")
+    stop = bench.vehicle.channel_for(rc.AUX_MOTOR_ESTOP)
+    assert bench.vehicle.armed is True  # still armed after the arm switch went back
+    assert stop_release_prompts(bench.ui) == []
+    assert bench.vehicle.transmitter[stop] == 2000  # the stop stayed at STOP
+    assert say_lines(bench.ui, "  -> Switch the transmitter OFF") == []
+    back = steps_of(data)["estop_back"]
+    assert back["status"] == FAIL and back["detail"].startswith("not run")
+    assert by_id(data)["rc_loss"]["status"] in (SKIP, FAIL)
+    assert code == 1 and data["valid_for_flight_signoff"] is False
+
+
+def test_r2_p0_2_stop_is_not_released_while_the_arm_switch_is_at_arm(monkeypatch, tmp_path):
+    bench = Bench(monkeypatch, tmp_path)
+    ui = Operator(bench.vehicle, mistakes={"arm_back": None})  # the arm switch is left at ARM
+    code, data = bench.run("--opendroneid", "--interactive", ui=ui)
+    stop = bench.vehicle.channel_for(rc.AUX_MOTOR_ESTOP)
+    assert stop_release_prompts(ui) == []
+    assert bench.vehicle.transmitter[stop] == 2000
+    assert say_lines(ui, "  -> Switch the transmitter OFF") == []
+    back = steps_of(data)["estop_back"]
+    assert back["status"] == FAIL and "arm switch" in back["detail"]
+    assert by_id(data)["rc_loss"]["status"] in (SKIP, FAIL)
+    assert bench.vehicle.ever_armed is False
+    assert code == 1 and data["valid_for_flight_signoff"] is False
+
+
+# -----------------------------------------------------------------------------
+# R2 P0-3: an armed vehicle at any time of the run is never a sign-off
+# -----------------------------------------------------------------------------
+
+
+class ArmsOnRcReturnVehicle(WatchedVehicle):
+    """Arms for 2 s when the transmitter comes back on in the RC loss test,
+    with armed heartbeats, then disarms."""
+
+    def __init__(self, clock, params) -> None:
+        super().__init__(clock, params)
+        self.was_on = True
+        self.disarm_at: float | None = None
+
+    def _generate(self) -> None:
+        if self.tx_on and not self.was_on and self.disarm_at is None:
+            self.armed = True
+            self.disarm_at = self.clock.now + 2.0
+            self._heartbeat()
+        if self.disarm_at is not None and self.armed and self.clock.now >= self.disarm_at:
+            self.armed = False
+            self._heartbeat()
+        self.was_on = self.tx_on
+        super()._generate()
+
+
+def test_r2_p0_3_vehicle_armed_during_the_rc_loss_test_is_not_a_signoff(monkeypatch, tmp_path):
+    bench = Bench(monkeypatch, tmp_path, vehicle_cls=ArmsOnRcReturnVehicle)
+    code, data = bench.run("--opendroneid", "--interactive")
+    assert bench.vehicle.ever_armed is True
+    assert by_id(data).get("disarmed", {}).get("status") == FAIL
+    assert code == 1 and data["valid_for_flight_signoff"] is False
+
+
+def test_r2_p0_3_vehicle_armed_at_the_end_of_the_run_is_not_a_signoff(monkeypatch, tmp_path):
+    bench = Bench(monkeypatch, tmp_path)
+
+    def arm(vehicle, lnk) -> None:
+        vehicle.armed = True
+        vehicle._heartbeat()
+
+    bench.after_prearm(arm)
+    code, data = bench.run("--opendroneid", "--interactive")
+    assert bench.vehicle.armed is True
+    result = by_id(data).get("disarmed", {})
+    assert result.get("status") == FAIL and "ARMED" in text_of(result)
+    assert code == 1 and data["valid_for_flight_signoff"] is False
+
+
+def test_r2_p0_3_disarmed_is_a_mandatory_check():
+    from preflight_cli.report import MANDATORY_CHECKS, to_json_dict
+
+    assert "disarmed" in MANDATORY_CHECKS
+    results = [checks.CheckResult(c, c, PASS, "ok") for c in MANDATORY_CHECKS if c != "disarmed"]
+    assert to_json_dict(bare_run_info(), results)["valid_for_flight_signoff"] is False
+
+
+# -----------------------------------------------------------------------------
+# R2 P1-4: only RC loss evidence produced after the OFF prompt counts
+# -----------------------------------------------------------------------------
+
+
+def test_r2_p1_4_queued_unhealthy_status_from_before_the_off_prompt_is_not_the_loss(bench):
+    bench.vehicle.receiver_holds_last_values = True  # the autopilot never sees the loss
+
+    def glitch(vehicle, lnk) -> None:
+        vehicle._send(unhealthy_rc_status(vehicle))  # queued on the link, not read yet
+        vehicle.next_due[MAV.MAVLINK_MSG_ID_SYS_STATUS] = vehicle.clock.now + 0.4
+
+    bench.before_rc_loss(glitch)
+    code, data = bench.run("--opendroneid", "--interactive")
+    assert by_id(data)["rc_loss"]["status"] == FAIL
+    assert data["valid_for_flight_signoff"] is False
+
+
+class StaleGlitchInTransitVehicle(WatchedVehicle):
+    """The receiver holds the last values (the autopilot never sees the
+    loss). One unhealthy SYS_STATUS from a glitch before the OFF prompt was
+    still in the radio and arrives right after the transmitter went off."""
+
+    def __init__(self, clock, params) -> None:
+        super().__init__(clock, params)
+        self.receiver_holds_last_values = True
+        self.in_transit = True
+
+    def _generate(self) -> None:
+        if not self.tx_on and self.in_transit:
+            self.in_transit = False
+            self._send(unhealthy_rc_status(self))
+            self.next_due[MAV.MAVLINK_MSG_ID_SYS_STATUS] = self.clock.now + 0.4
+        super()._generate()
+
+
+def test_r2_p1_4_one_stale_unhealthy_status_in_transit_is_not_the_loss(monkeypatch, tmp_path):
+    bench = Bench(monkeypatch, tmp_path, vehicle_cls=StaleGlitchInTransitVehicle)
+    code, data = bench.run("--opendroneid", "--interactive")
+    assert bench.vehicle.in_transit is False
+    assert by_id(data)["rc_loss"]["status"] == FAIL
+    assert data["valid_for_flight_signoff"] is False
+
+
+# -----------------------------------------------------------------------------
+# R2 P1-5: RSSI 255 is "unknown", not a receiver signal
+# -----------------------------------------------------------------------------
+
+
+class Rssi255OverrideVehicle(JoystickOverrideVehicle):
+    """JoystickOverrideVehicle, but RC_CHANNELS.rssi is 255: unknown."""
+
+    def _stream(self, msg_id: int) -> None:
+        if msg_id == MAV.MAVLINK_MSG_ID_RC_CHANNELS:
+            count, channels = self._rc_values()
+            values = [channels[ch] for ch in range(1, 17)] + [0, 0]
+            self._send(self.vehicle_tx.rc_channels_encode(self._boot_ms(), count, *values, 255))
+            return
+        super()._stream(msg_id)
+
+
+def test_r2_p1_5_rssi_255_is_not_receiver_evidence():
+    assert checks.receiver_frame(16, 255) is False
+    good = {1: 1500, 2: 1500, 3: 988, 4: 1500, 5: 988, 6: 1165, 7: 988, 8: 988}
+    assert checks.check_rc_link(16, 255, good).status == FAIL
+
+
+def test_guard_r2_p1_5_rssi_1_to_254_is_still_receiver_evidence():
+    """guard: a real CRSF link report still counts."""
+    assert checks.receiver_frame(16, 1) and checks.receiver_frame(16, 254)
+
+
+def test_r2_p1_5_override_input_with_rssi_255_fails_on_real_hardware(monkeypatch, tmp_path):
+    bench = Bench(monkeypatch, tmp_path, vehicle_cls=Rssi255OverrideVehicle)
+    code, data = bench.run("--opendroneid", "--interactive")
+    checks_ = by_id(data)
+    assert checks_["rc_link"]["status"] == FAIL and "RSSI 255" in text_of(checks_["rc_link"])
+    assert checks_["rc_loss"]["status"] == FAIL
+    assert data["valid_for_flight_signoff"] is False
+
+
+# -----------------------------------------------------------------------------
+# R2 P1-6: a brief arm between two heartbeats fails the interlock test
+# -----------------------------------------------------------------------------
+
+
+class BriefArmVehicle(WatchedVehicle):
+    """Arms with the stop on for 300 ms between two heartbeats, then
+    disarms. ArduCopter announces both ("Arming motors", "Disarming
+    motors"); no heartbeat shows the armed state."""
+
+    def __init__(self, clock, params) -> None:
+        super().__init__(clock, params)
+        self.estop_interlock = False
+        self.disarm_at: float | None = None
+
+    def _heartbeat(self) -> None:
+        if self.armed and self.disarm_at is None:
+            # the arm branch of _update_switches: no heartbeat goes out while armed
+            self.ever_armed = True
+            self.send_text("Arming motors")
+            self.disarm_at = self.clock.now + 0.3
+            self.last_hb = self.clock.now
+            return
+        super()._heartbeat()
+
+    def _generate(self) -> None:
+        if self.disarm_at is not None and self.armed and self.clock.now >= self.disarm_at:
+            self.armed = False
+            self.send_text("Disarming motors")
+        super()._generate()
+
+
+def test_r2_p1_6_brief_arm_between_heartbeats_fails_the_arm_step(monkeypatch, tmp_path):
+    bench = Bench(monkeypatch, tmp_path, vehicle_cls=BriefArmVehicle)
+    code, data = bench.run("--opendroneid", "--interactive")
+    assert bench.vehicle.ever_armed is True and bench.vehicle.armed is False
+    arm = steps_of(data)["arm_high"]
+    assert arm["status"] == FAIL and "ARMED" in arm["detail"]
+    assert by_id(data)["rc_switches"]["status"] == FAIL
+    assert code == 1 and data["valid_for_flight_signoff"] is False
+
+
+def test_guard_r2_p1_6_disarming_and_refusal_texts_are_not_arming_notices():
+    """guard: "Disarming motors" and an arming refusal are not arming."""
+    assert link.arming_notice("Arming motors") and link.arming_notice("Throttle armed")
+    assert not link.arming_notice("Disarming motors")
+    assert not link.arming_notice("Arm: Motors Emergency Stopped")
+    assert not link.arming_notice("PreArm: Safety Switch")
+
+
+# -----------------------------------------------------------------------------
+# R2 P1-7: a mode is accepted only by a heartbeat sent after the switch moved
+# -----------------------------------------------------------------------------
+
+
+class LateModeHeartbeatVehicle(WatchedVehicle):
+    """Indoors positions 5 and 6 are both LAND. At position 6 this vehicle
+    goes to ALT_HOLD; as on ArduCopter, no heartbeat goes out at once, so the
+    newest heartbeat still says LAND from position 5."""
+
+    def __init__(self, clock, params) -> None:
+        super().__init__(clock, params)
+        self.left_land = False
+
+    def _update_switches(self) -> None:
+        super()._update_switches()
+        if self.last_mode_position == 6 and not self.left_land:
+            self.left_land = True
+            self.mode = ALT_HOLD
+            self.last_hb = self.clock.now  # the next heartbeat is 1 s away
+
+
+def test_r2_p1_7_cached_land_heartbeat_from_position_5_does_not_pass_position_6(monkeypatch, tmp_path):
+    bench = Bench(
+        monkeypatch, tmp_path, vehicle_params("auline", "indoor", odid=False), vehicle_cls=LateModeHeartbeatVehicle
+    )
+    bench.vehicle.ekf_flags = EKF_INDOOR_READY
+    code, data = bench.run("--interactive", battery="auline", env="indoor")
+    assert bench.vehicle.left_land
+    position_6 = steps_of(data)["mode_6"]
+    assert position_6["status"] == FAIL and "did not enter LAND" in position_6["detail"]
+    assert code == 1 and data["valid_for_flight_signoff"] is False
+
+
+# -----------------------------------------------------------------------------
+# R2 P1-8: a vehicle that is gone after the re-read fails the link check
+# -----------------------------------------------------------------------------
+
+
+class GoneAfterRereadVehicle(WatchedVehicle):
+    """Answers the end-of-run parameter re-read, then is gone. The radio
+    still delivers a SYS_STATUS and a heartbeat that were queued before, at
+    +status_s and +heartbeat_s; nothing answers a request any more."""
+
+    def __init__(self, clock, params) -> None:
+        super().__init__(clock, params)
+        self.dead = False
+        self.die_after_reread: tuple[float, float] | None = None
+        self.backlog: list = []
+
+    def die(self, status_s: float, heartbeat_s: float) -> None:
+        now = self.clock.now
+        self.dead = True
+        self.backlog = [
+            (now + status_s, lambda: self._stream(MAV.MAVLINK_MSG_ID_SYS_STATUS)),
+            (now + heartbeat_s, self._heartbeat),
+        ]
+
+    def _generate(self) -> None:
+        if not self.dead:
+            super()._generate()
+            return
+        for item in [item for item in self.backlog if item[0] <= self.clock.now]:
+            self.backlog.remove(item)
+            item[1]()
+
+    def _from_ground(self, message) -> None:
+        if self.dead:
+            self.sent_types[message.get_type()] += 1
+            return
+        super()._from_ground(message)
+
+
+@pytest.mark.parametrize("status_s, heartbeat_s", [(0.1, 0.5), (1.2, 1.6)])
+def test_r2_p1_8_queued_frames_after_the_reread_from_a_gone_vehicle_fail_the_link(
+    monkeypatch, tmp_path, status_s, heartbeat_s
+):
+    bench = Bench(monkeypatch, tmp_path, vehicle_cls=GoneAfterRereadVehicle)
+    real = link.MavLink.reread_params
+
+    def reread(self, *args, **kwargs):
+        answers = real(self, *args, **kwargs)
+        if bench.vehicle.die_after_reread:
+            bench.vehicle.die(*bench.vehicle.die_after_reread)
+            bench.vehicle.die_after_reread = None
+        return answers
+
+    monkeypatch.setattr(link.MavLink, "reread_params", reread)
+    bench.after_prearm(lambda vehicle, lnk: setattr(vehicle, "die_after_reread", (status_s, heartbeat_s)))
+    code, data = bench.run("--opendroneid", "--interactive")
+    assert bench.vehicle.dead and not bench.vehicle.backlog  # the backlog was delivered
+    result = by_id(data)["link"]
+    assert result["status"] == FAIL
+    assert code == 1 and data["valid_for_flight_signoff"] is False
+
+
+# -----------------------------------------------------------------------------
+# R2 P1-9: a script error at ERROR or worse fails the scripts check
+# -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("hook", ["before_ekf", "after_prearm"])
+def test_r2_p1_9_critical_script_text_fails_the_scripts_check(bench, hook):
+    getattr(bench, hook)(lambda vehicle, lnk: vehicle.send_text("SBG: battery config implausible, CRITICAL", 2))
+    code, data = bench.run("--opendroneid", "--interactive")
+    scripts = by_id(data)["scripts"]
+    assert scripts["status"] == FAIL and "SBG: battery config implausible, CRITICAL" in text_of(scripts)
+    assert code == 1 and data["valid_for_flight_signoff"] is False
+
+
+def test_r2_p1_9_script_fault_texts_grades_severity():
+    texts = [
+        (2, "SBG: battery config implausible, CRITICAL"),
+        (2, "WDG: WDG_CHAN/SYSID/COMPID invalid"),
+        (3, "WDG: battery data invalid"),
+    ]
+    assert checks.script_fault_texts(texts) == [text for _, text in texts]
+
+
+def test_guard_r2_p1_9_prearm_and_script_warnings_are_not_script_faults():
+    """guard: PreArm and arming refusals arrive at CRITICAL by design, and a
+    script WARNING or INFO is not a fault."""
+    texts = [
+        (2, "PreArm: Safety Switch"),
+        (2, "Arm: Motors Emergency Stopped"),
+        (4, "SBG: reserve warning 25%, rest 3.80 V/cell"),
+        (6, "SBG: battery guard ready, LiPo 4S"),
+    ]
+    assert checks.script_fault_texts(texts) == []
+
+
+# -----------------------------------------------------------------------------
+# R2 P1-10: every EKF variance and every NAMED_VALUE_FLOAT must be finite
+# -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "variances",
+    [(0.02, 0.01, 0.03, 0.05, NAN), (0.02, 0.01, 0.03, 0.05, 0.0, NAN), (0.02, 0.01, 0.03, 0.05, INF)],
+    ids=["terrain_alt_nan", "airspeed_nan", "terrain_alt_inf"],
+)
+def test_r2_p1_10_non_finite_terrain_or_airspeed_variance_fails_the_ekf_check(bench, variances):
+    bench.vehicle.variances = variances
+    code, data = bench.run("--opendroneid", "--interactive", "--settle", "2")
+    assert by_id(data)["ekf"]["status"] == FAIL
+    assert code == 1 and data["valid_for_flight_signoff"] is False
+
+
+def test_r2_p1_10_nan_ekf_variance_during_the_final_collection_fails_the_ekf_check(bench):
+    bench.after_prearm(lambda vehicle, lnk: setattr(vehicle, "variances", (NAN, 0.01, 0.03, 0.05, 0.0)))
+    code, data = bench.run("--opendroneid", "--interactive")
+    ekf = by_id(data)["ekf"]
+    assert ekf["status"] == FAIL and "velocity_variance" in text_of(ekf)
+    assert code == 1 and data["valid_for_flight_signoff"] is False
+
+
+@pytest.mark.parametrize(
+    "name, value", [("WDG_ALIVE", NAN), ("SBG_ALIVE", NAN), ("SBG_PCT", NAN), ("SBG_VREST", INF)]
+)
+def test_r2_p1_10_non_finite_named_value_fails_the_scripts_check(bench, name, value):
+    def send(vehicle, lnk) -> None:
+        vehicle._send(vehicle.vehicle_tx.named_value_float_encode(vehicle._boot_ms(), name.encode("ascii"), value))
+
+    bench.after_prearm(send)
+    code, data = bench.run("--opendroneid", "--interactive")
+    scripts = by_id(data)["scripts"]
+    assert scripts["status"] == FAIL and name in text_of(scripts)
+    assert code == 1 and data["valid_for_flight_signoff"] is False
+
+
+# -----------------------------------------------------------------------------
+# R2 P1-11: signed MAVLink 2 frames are counted as signed (not verified)
+# -----------------------------------------------------------------------------
+
+
+def test_r2_p1_11_signed_frames_are_reported_as_signed_but_not_verified(bench):
+    signing = bench.vehicle.vehicle_tx.signing
+    signing.secret_key = bytes(range(32))
+    signing.link_id = 1
+    signing.timestamp = 1
+    signing.sign_outgoing = True
+    code, data = bench.run("--opendroneid", "--interactive")
+    security = data["link_security"]
+    assert security["frames"] > 100
+    assert security["signed_frames"] == security["frames"] and security["unsigned_frames"] == 0
+    assert security["signing_active"] is True
+    assert security["signatures_verified"] is False
+    note = next(note for note in data["notes"] if note.startswith("MAVLink 2 signing"))
+    assert f"{security['frames']} of {security['frames']} autopilot frames carried a signature" in note
+    assert "did not verify" in note
+
+
+# -----------------------------------------------------------------------------
+# R2 P1-12: a parameter flip inside one receive batch of the download fails
+# -----------------------------------------------------------------------------
+
+
+class DownloadFlipVehicle(WatchedVehicle):
+    """FS_THR_ENABLE goes to 0 and straight back while the parameter list is
+    sent: after the list (where="after") or in the middle of it
+    (where="middle"), all in one receive batch."""
+
+    where = "after"
+
+    def __init__(self, clock, params) -> None:
+        super().__init__(clock, params)
+        self.flipped = False
+
+    def _flip(self) -> None:
+        self.flipped = True
+        original = self.params["FS_THR_ENABLE"]
+        for value in (0.0, original):
+            self.params["FS_THR_ENABLE"] = value
+            self._send(param_value(self, "FS_THR_ENABLE", value))
+
+    def _from_ground(self, message) -> None:
+        if message.get_type() != "PARAM_REQUEST_LIST" or self.flipped:
+            super()._from_ground(message)
+            return
+        self.sent_types["PARAM_REQUEST_LIST"] += 1
+        names = sorted(self.params)
+        half = len(names) // 2
+        for index, name in enumerate(names):
+            if self.where == "middle" and index == half:
+                self._flip()
+            self._send(
+                self.vehicle_tx.param_value_encode(
+                    name.encode("ascii"), float(self.params[name]), MAV.MAV_PARAM_TYPE_REAL32, len(names), index
+                )
+            )
+        if self.where == "after":
+            self._flip()
+
+
+@pytest.mark.parametrize("where", ["after", "middle"])
+def test_r2_p1_12_parameter_flipped_inside_the_download_batch_fails_params_final(monkeypatch, tmp_path, where):
+    bench = Bench(monkeypatch, tmp_path, vehicle_cls=DownloadFlipVehicle)
+    bench.vehicle.where = where
+    code, data = bench.run("--opendroneid", "--interactive")
+    assert bench.vehicle.flipped and bench.vehicle.params["FS_THR_ENABLE"] != 0.0
+    final = by_id(data)["params_final"]
+    assert final["status"] == FAIL and "FS_THR_ENABLE" in text_of(final)
+    assert code == 1 and data["valid_for_flight_signoff"] is False

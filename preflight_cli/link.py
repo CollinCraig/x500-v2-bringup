@@ -1,9 +1,10 @@
 """MAVLink connection wrapper with a simple blocking message pump.
 
 The preflight tool is a listener. Through this class it only ever sends:
-heartbeats, parameter read requests (the full list, and single names at the
-end of the run), message interval and message requests and the "run
-pre-arm checks" command. The one exception is --sitl mode: the
+heartbeats, parameter read requests (the full list, the arm and stop
+switch functions before the arm step, and single names at the end of the
+run), message interval and message requests and the "run pre-arm checks"
+command. The one exception is --sitl mode: the
 tool then also sends RC overrides, and the CLI refuses that mode unless the
 endpoint is a loopback one, the vehicle has SIM_* parameters and the
 operator confirmed that the propellers are off.
@@ -21,9 +22,15 @@ forge them. The lock therefore stops a careless second sender, not a
 deliberate one. For the locked sender the link also counts packet sequence
 rewinds (a duplicate or older sequence number: a second sender with the
 same IDs, a routing loop, or a reboot) and time_boot_ms regressions, and it
-records whether the frames carry a MAVLink 2 signature. It holds no signing
-key, so a signature is reported, never verified. Only MAVLink 2 signing
-with a key on both ends authenticates the sender.
+records whether the frames carry a MAVLink 2 signature (the signed flag of
+the frame header). It holds no signing key, so a signature is reported,
+never verified. Only MAVLink 2 signing with a key on both ends
+authenticates the sender.
+
+Arming is tracked for the whole run: every autopilot heartbeat with the
+armed flag and every arming notice in a STATUSTEXT ("Arming motors") is kept
+in `armed_events`, whoever is listening at the time. A brief arm between
+two heartbeats shows only in the notice.
 
 Every stored message carries its receive time. `age()`, `fresh()` and
 `request_fresh()` let a check refuse a cached copy from a link that has gone
@@ -32,6 +39,7 @@ silent.
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import time
@@ -61,6 +69,36 @@ NOT_AUTOPILOT_TYPES = {
     MAV.MAV_TYPE_CAMERA,
     MAV.MAV_TYPE_ODID,
 }
+
+
+# STATUSTEXT that ArduPilot sends when the vehicle arms: "Arming motors"
+# (Copter), "Throttle armed" (Plane). Not "Disarming motors", not an arming
+# refusal ("Arm: ...", "PreArm: ...").
+ARMING_NOTICE = re.compile(r"(?<![a-z])(?:arming motors|throttle armed|motors armed)\b", re.IGNORECASE)
+
+
+def arming_notice(text: str) -> bool:
+    return bool(ARMING_NOTICE.search(text or ""))
+
+
+def frame_signed(msg) -> bool:
+    """True when a frame carries a MAVLink 2 signature block: bit 0
+    (MAVLINK_IFLAG_SIGNED) of incompat_flags in the frame header.
+    pymavlink's get_signed() is True only after it checked the signature
+    with a key, so it is always False for a tool that holds none."""
+    flags = getattr(getattr(msg, "_header", None), "incompat_flags", 0)
+    return isinstance(flags, int) and bool(flags & getattr(MAV, "MAVLINK_IFLAG_SIGNED", 0x01))
+
+
+def non_finite_fields(msg) -> list[str]:
+    """Names of the float fields of a message that are NaN or infinite."""
+    found = []
+    for name in msg.get_fieldnames():
+        value = getattr(msg, name, None)
+        values = value if isinstance(value, (list, tuple)) else [value]
+        if any(isinstance(v, float) and not math.isfinite(v) for v in values):
+            found.append(name)
+    return found
 
 
 def is_autopilot_heartbeat(msg) -> bool:
@@ -134,6 +172,7 @@ class MavLink:
         self.last_hb_sent_wall = 0.0
         self.statustexts: list[tuple[float, int, str]] = []
         self._chunks: dict[tuple[int, int, int], dict[int, str]] = {}
+        self._chunk_severity: dict[tuple[int, int, int], int] = {}
         self.last: dict[str, object] = {}
         self.last_time: dict[str, float] = {}
         # receive order of accepted messages: "arrived after the request" must not
@@ -162,7 +201,18 @@ class MavLink:
         self.unsigned_frames = 0
         # every PARAM_VALUE of the autopilot, in receive order: (rx_seq, name, value)
         self.param_history: list[tuple[int, str, float]] = []
-        self.params_complete_seq: int | None = None  # rx_seq when the full download completed
+        self.params_download_seq: int | None = None  # rx_seq when the full download started
+        self.params_complete_seq: int | None = None  # rx_seq of the PARAM_VALUE that completed the download
+        self.params_downloaded: dict[str, float] = {}  # the table at that moment, before any later frame
+        self._downloading = False
+        # the run, for the reports: set by the caller ("rc_switches", "rc_loss", ...)
+        self.phase = ""
+        self.ap_heartbeats = 0
+        # every sign of an armed vehicle: (rx_seq, time, phase, what)
+        self.armed_events: list[tuple[int, float, str, str]] = []
+        # every NaN or infinite value in EKF_STATUS_REPORT and NAMED_VALUE_FLOAT: (rx_seq, phase, "MSG.field")
+        self.nonfinite: list[tuple[int, str, str]] = []
+        self.named_nonfinite: Counter = Counter()  # NAMED_VALUE_FLOAT name -> non-finite copies
         self.named_max: dict[str, float] = {}
         self.named_advances: Counter = Counter()  # name -> copies above every earlier value
         self.named_decreases: Counter = Counter()  # name -> copies below the copy before
@@ -236,8 +286,7 @@ class MavLink:
             if previous is not None and boot_ms < previous:
                 self.time_regressions[mtype] += 1
             self._boot_ms[mtype] = boot_ms
-        signed = getattr(msg, "get_signed", None)
-        if callable(signed) and signed():
+        if frame_signed(msg):
             self.signed_frames += 1
         else:
             self.unsigned_frames += 1
@@ -288,14 +337,18 @@ class MavLink:
         self.counts[mtype] = self.counts.get(mtype, 0) + 1
         if mtype == "STATUSTEXT":
             text = msg.text.rstrip("\x00")
+            if arming_notice(text):
+                self.armed_events.append((self.rx_seq, now, self.phase, f"STATUSTEXT {text!r}"))
             msg_id = getattr(msg, "id", 0)
             if msg_id:
                 key = (msg.get_srcSystem(), msg.get_srcComponent(), msg_id)
                 parts = self._chunks.setdefault(key, {})
                 parts[getattr(msg, "chunk_seq", 0)] = text
+                self._chunk_severity.setdefault(key, msg.severity)
                 if len(text) < 50:
                     full = "".join(parts[i] for i in sorted(parts))
                     del self._chunks[key]
+                    self._chunk_severity.pop(key, None)
                     self.statustexts.append((now, msg.severity, full))
             else:
                 self.statustexts.append((now, msg.severity, text))
@@ -303,19 +356,35 @@ class MavLink:
             self.params[msg.param_id] = msg.param_value
             self.param_count = msg.param_count
             self.param_history.append((self.rx_seq, msg.param_id, msg.param_value))
+            if (
+                self._downloading and self.params_complete_seq is None
+                and self.param_count is not None and len(self.params) >= self.param_count
+            ):
+                # the table is complete with this frame: a frame after it, even in
+                # the same receive batch, is a change after the download
+                self.params_complete_seq = self.rx_seq
+                self.params_downloaded = dict(self.params)
+        elif mtype == "EKF_STATUS_REPORT":
+            for name in non_finite_fields(msg):
+                self.nonfinite.append((self.rx_seq, self.phase, f"EKF_STATUS_REPORT.{name}"))
         elif mtype == "NAMED_VALUE_FLOAT":
             name = msg.name.rstrip(chr(0))
             value = msg.value
-            previous = self.named.get(name)
-            if previous is not None and value < previous:
-                self.named_decreases[name] += 1
-            if name not in self.named_max:
-                self.named_max[name] = value
-            elif value > self.named_max[name]:
-                # a rise above every earlier value: the counter advanced
-                self.named_max[name] = value
-                self.named_advances[name] += 1
-                self.last_time["NAMED_RISE:" + name] = now
+            if not math.isfinite(value):
+                # recorded, never compared: NaN fails every < and >
+                self.named_nonfinite[name] += 1
+                self.nonfinite.append((self.rx_seq, self.phase, f"NAMED_VALUE_FLOAT.{name}"))
+            else:
+                previous = self.named.get(name)
+                if previous is not None and math.isfinite(previous) and value < previous:
+                    self.named_decreases[name] += 1
+                if name not in self.named_max:
+                    self.named_max[name] = value
+                elif value > self.named_max[name]:
+                    # a rise above every earlier value: the counter advanced
+                    self.named_max[name] = value
+                    self.named_advances[name] += 1
+                    self.last_time["NAMED_RISE:" + name] = now
             self.named[name] = value
             self.named_first.setdefault(name, (now, value))
             self.named_count[name] = self.named_count.get(name, 0) + 1
@@ -324,6 +393,9 @@ class MavLink:
             self.last["AP_HEARTBEAT"] = msg
             self.last_time["AP_HEARTBEAT"] = now
             self.last_seq["AP_HEARTBEAT"] = self.rx_seq
+            self.ap_heartbeats += 1
+            if msg.base_mode & MAV.MAV_MODE_FLAG_SAFETY_ARMED:
+                self.armed_events.append((self.rx_seq, now, self.phase, "HEARTBEAT armed"))
         for listener in self.listeners:
             listener(msg)
 
@@ -402,6 +474,18 @@ class MavLink:
             return None
         return self.last[mtype]
 
+    def armed_since(self, seq: int) -> list[tuple[int, float, str, str]]:
+        """Signs of an armed vehicle (armed heartbeat, arming notice) that
+        arrived after receive position seq."""
+        return [event for event in self.armed_events if event[0] > seq]
+
+    def incomplete_texts(self) -> list[tuple[int, str]]:
+        """(severity, text) of chunked STATUSTEXT whose last chunk never came."""
+        return [
+            (self._chunk_severity.get(key, 6), "".join(parts[i] for i in sorted(parts)))
+            for key, parts in self._chunks.items()
+        ]
+
     def texts_since(self, index: int) -> list[str]:
         return [text for (_, _, text) in self.statustexts[index:]]
 
@@ -443,27 +527,37 @@ class MavLink:
         return None
 
     def fetch_all_params(self, timeout: float = 120.0) -> dict[str, float]:
+        """Download the whole table. Returns it as it was when the frame that
+        completed it arrived: a PARAM_VALUE after that frame (even in the same
+        receive batch) is a change, and every PARAM_VALUE since the download
+        started stays in `param_history`."""
         self.params.clear()
         self.param_count = None
-        self.conn.mav.param_request_list_send(self.target_system, self.target_component)
-        deadline = time.time() + timeout
-        last_len = -1
-        last_progress = time.time()
-        while time.time() < deadline:
-            self.pump(0.1)
-            if self.param_count is not None and len(self.params) >= self.param_count:
-                break
-            if len(self.params) != last_len:
-                last_len = len(self.params)
-                last_progress = time.time()
-            elif time.time() - last_progress > 3.0:
-                # the stream stalled (lossy radio link): ask again
-                self.conn.mav.param_request_list_send(self.target_system, self.target_component)
-                last_progress = time.time()
-        if self.param_count is None or len(self.params) < self.param_count:
+        self.params_download_seq = self.rx_seq
+        self.params_complete_seq = None
+        self.params_downloaded = {}
+        self._downloading = True
+        try:
+            self.conn.mav.param_request_list_send(self.target_system, self.target_component)
+            deadline = time.time() + timeout
+            last_len = -1
+            last_progress = time.time()
+            while time.time() < deadline:
+                self.pump(0.1)
+                if self.params_complete_seq is not None:
+                    break
+                if len(self.params) != last_len:
+                    last_len = len(self.params)
+                    last_progress = time.time()
+                elif time.time() - last_progress > 3.0:
+                    # the stream stalled (lossy radio link): ask again
+                    self.conn.mav.param_request_list_send(self.target_system, self.target_component)
+                    last_progress = time.time()
+        finally:
+            self._downloading = False
+        if self.params_complete_seq is None:
             raise LinkError(f"parameter download incomplete: {len(self.params)} of {self.param_count}")
-        self.params_complete_seq = self.rx_seq
-        return dict(self.params)
+        return dict(self.params_downloaded)
 
     def reread_params(self, names: Iterable[str], timeout: float = 15.0, chunk: int = 20) -> dict[str, float]:
         """Ask the autopilot for each named parameter again (PARAM_REQUEST_READ)

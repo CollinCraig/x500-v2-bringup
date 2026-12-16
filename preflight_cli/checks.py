@@ -54,9 +54,15 @@ SYS_STATUS_RC = 0x10000
 SAFETY_SWITCH_TEXT = "safety switch"
 
 # STATUSTEXT from a failing Lua script: an error of the scripting engine, or
-# the "internal error" report of the pcall wrapper in scripts/*.lua.
+# the "internal error" report of the pcall wrapper in scripts/*.lua, at any
+# severity. A text of the safety scripts (prefix WDG: or SBG:) at ERROR or
+# worse is a fault too: "SBG: battery config implausible, CRITICAL".
+# Severity is not a fault by itself: ArduPilot sends PreArm reasons and
+# arming refusals at CRITICAL on every bench run.
 SCRIPT_FAULT_PREFIXES = ("Lua:", "Scripting:")
 SCRIPT_FAULT_TEXT = "internal error"
+SCRIPT_TEXT_PREFIXES = ("WDG:", "SBG:")
+MAV_SEVERITY_ERROR = 3  # EMERGENCY 0, ALERT 1, CRITICAL 2, ERROR 3
 # NAMED_VALUE_FLOAT counters that each safety script sends once per second
 SCRIPT_ALIVE_COUNTERS = {"WDG_ALIVE": "companion_watchdog.lua", "SBG_ALIVE": "smart_battery_guard.lua"}
 SCRIPT_ALIVE_MAX_AGE_S = 3.0
@@ -65,9 +71,11 @@ MODE_RTL = 6
 MODE_SMART_RTL = 21
 
 # RC_CHANNELS.rssi with RSSI_TYPE 3: the signal report of the receiver
-# protocol (CRSF link statistics), 1 to 255. 0 means the autopilot has no
-# signal report from a receiver.
+# protocol (CRSF link statistics), 1 to 254. 0 means the autopilot has no
+# signal report from a receiver, and 255 (UINT8_MAX) is "invalid/unknown" in
+# the MAVLink definition of the field: neither is a receiver signal.
 RSSI_NO_SIGNAL = 0
+RSSI_UNKNOWN = 255
 RC_MIN_CHANNELS = 8
 
 
@@ -288,10 +296,14 @@ def check_optical_flow(qualities: Sequence[int], message_name: str, min_samples:
 
 def receiver_frame(chancount: int | None, rssi: int | None) -> bool:
     """An RC_CHANNELS frame that carries receiver evidence: 8 or more
-    channels and a signal report from the receiver. A channel count alone is
-    not evidence: the autopilot keeps the count of the last receiver frame,
-    and MAVLink RC overrides fill the values without a receiver."""
-    return bool(chancount) and chancount >= RC_MIN_CHANNELS and rssi is not None and rssi > RSSI_NO_SIGNAL  # type: ignore[operator]
+    channels and a signal report from the receiver (RSSI 1 to 254). A channel
+    count alone is not evidence: the autopilot keeps the count of the last
+    receiver frame, and MAVLink RC overrides fill the values without a
+    receiver. RSSI 255 means unknown, not a signal."""
+    return (
+        bool(chancount) and chancount >= RC_MIN_CHANNELS  # type: ignore[operator]
+        and isinstance(rssi, int) and RSSI_NO_SIGNAL < rssi < RSSI_UNKNOWN
+    )
 
 
 def rc_input_present(chancount: int | None, channels: Mapping[int, int]) -> bool:
@@ -327,8 +339,9 @@ def check_rc_link(
         details.append(f"{chancount} channels, need {RC_MIN_CHANNELS}")
     if chancount and not override and not receiver_frame(max(chancount, RC_MIN_CHANNELS), rssi):
         statuses.append(FAIL)
+        meaning = "unknown (255 is the MAVLink 'invalid' value)" if rssi == RSSI_UNKNOWN else "no signal report from the receiver"
         details.append(
-            f"RSSI {rssi}: no signal report from the receiver (RSSI_TYPE 3 reports the CRSF link). A channel count "
+            f"RSSI {rssi}: {meaning} (RSSI_TYPE 3 reports the CRSF link as 1 to 254). A channel count "
             "without a receiver signal can be MAVLink RC overrides on a count left over from an earlier receiver frame. "
             "A flight sign-off needs the receiver"
         )
@@ -365,16 +378,23 @@ def check_ekf(
     env: str,
     threshold: float = 0.8,
     allow_no_gps: bool = False,
+    finite_only: Mapping[str, float] | None = None,
 ) -> CheckResult:
     """env is "outdoor" (GPS position needed) or "indoor" (relative position
-    from optical flow is enough)."""
+    from optical flow is enough). variances are graded against
+    FS_EKF_THRESH; finite_only (terrain_alt, airspeed) must only be real
+    numbers: ArduPilot's EKF failsafe does not use them, but a NaN in them
+    is an EKF that is not healthy."""
+    finite_only = dict(finite_only or {})
     title = "EKF status (EKF_STATUS_REPORT)"
     if flags is None:
         return CheckResult("ekf", title, FAIL, "no EKF_STATUS_REPORT")
     set_flags = decode_ekf_flags(flags)
     data = {
         "flags": flags, "flag_names": set_flags, "env": env,
-        "variances": {name: (value if finite(value) else str(value)) for name, value in variances.items()},
+        "variances": {
+            name: (value if finite(value) else str(value)) for name, value in {**variances, **finite_only}.items()
+        },
         "FS_EKF_THRESH": threshold if finite(threshold) else str(threshold),
     }
     details = []
@@ -421,6 +441,10 @@ def check_ekf(
         elif value >= 0.5:
             statuses.append(WARN)
             details.append(f"{name} variance {value:.2f} is above 0.5")
+    for name, value in finite_only.items():
+        if not finite(value):
+            statuses.append(FAIL)
+            details.append(f"{name} variance is {value}: not a number, the EKF is not healthy")
     summary = "flags: " + ", ".join(set_flags)
     return CheckResult("ekf", title, worst(statuses), summary, details, data)
 
@@ -611,9 +635,24 @@ def check_failsafes(params: Mapping[str, float], env: str) -> CheckResult:
     return CheckResult("failsafes", title, PASS, "radio, ground station, EKF, battery and script failsafes are set", data=data)
 
 
-def script_fault_texts(texts: Sequence[str]) -> list[str]:
-    """STATUSTEXT lines that show a failing Lua script, in arrival order."""
-    return [t for t in texts if t.startswith(SCRIPT_FAULT_PREFIXES) or SCRIPT_FAULT_TEXT in t.lower()]
+def script_fault_texts(texts: Sequence[tuple[int | None, str] | str]) -> list[str]:
+    """STATUSTEXT lines that show a failing Lua script, in arrival order.
+
+    texts: (severity, text) pairs, or plain text when the severity is not
+    known. A fault is an engine error (Lua:, Scripting:) or "internal error"
+    at any severity, or a WDG: / SBG: text at ERROR or worse."""
+    faults = []
+    for item in texts:
+        severity, text = item if isinstance(item, tuple) else (None, item)
+        stripped = text.strip()
+        if stripped.startswith(SCRIPT_FAULT_PREFIXES) or SCRIPT_FAULT_TEXT in stripped.lower():
+            faults.append(text)
+        elif (
+            stripped.startswith(SCRIPT_TEXT_PREFIXES) and isinstance(severity, int)
+            and severity <= MAV_SEVERITY_ERROR
+        ):
+            faults.append(text)
+    return faults
 
 
 @dataclass(frozen=True)
@@ -627,14 +666,25 @@ class AliveCounter:
     advances: int = 0  # copies whose value was above every earlier value
     advance_age_s: float | None = None  # seconds since the last such copy, None if it never rose
     decreases: int = 0  # copies whose value was below the copy before
+    nonfinite: int = 0  # copies that were NaN or infinite
 
 
-def check_scripts(fault_texts: Sequence[str], counters: Mapping[str, AliveCounter | None]) -> CheckResult:
+def check_scripts(
+    fault_texts: Sequence[str],
+    counters: Mapping[str, AliveCounter | None],
+    nonfinite_named: Mapping[str, int] | None = None,
+) -> CheckResult:
     """The Lua safety scripts must run without a fault for the whole run:
-    no error STATUSTEXT, and each alive counter advanced and is current."""
+    no error STATUSTEXT, each alive counter advanced and is current, and no
+    NAMED_VALUE_FLOAT (counters and script telemetry) was NaN or infinite.
+    nonfinite_named: name -> non-finite copies during the run."""
     title = "Lua safety scripts running (STATUSTEXT faults, alive counters)"
     details: list[str] = []
     statuses: list[str] = []
+    bad_values = {name: count for name, count in sorted((nonfinite_named or {}).items()) if count}
+    for name, counter in counters.items():
+        if counter is not None and counter.nonfinite:
+            bad_values[name] = max(bad_values.get(name, 0), counter.nonfinite)
     distinct = list(dict.fromkeys(fault_texts))
     if distinct:
         statuses.append(FAIL)
@@ -666,18 +716,29 @@ def check_scripts(fault_texts: Sequence[str], counters: Mapping[str, AliveCounte
             details.append(
                 f"{name} went backwards {counter.decreases} time(s): {script} restarted, or a second sender uses the name"
             )
+        elif not finite(counter.last):
+            statuses.append(FAIL)
+            details.append(f"{name} ended at {counter.last}: not a number, {script} is not healthy")
+    if bad_values:
+        statuses.append(FAIL)
+        details.append(
+            "NAMED_VALUE_FLOAT not a number during the run: "
+            + ", ".join(f"{name} ({count} time(s))" for name, count in sorted(bad_values.items()))
+            + ": a script computed NaN or infinity"
+        )
     data = {
         "faults": distinct[:20],
+        "nonfinite_named": dict(sorted(bad_values.items())),
         "counters": {
             name: (None if counters.get(name) is None else asdict(counters[name]))  # type: ignore[arg-type]
             for name in SCRIPT_ALIVE_COUNTERS
         },
     }
     if statuses:
-        dead = len(statuses) - (1 if distinct else 0)
+        dead = len(statuses) - (1 if distinct else 0) - (1 if bad_values else 0)
         parts = ([f"{len(fault_texts)} script fault message(s)"] if distinct else []) + (
             [f"{dead} script(s) not proven alive"] if dead else []
-        )
+        ) + ([f"{len(bad_values)} value(s) not a number"] if bad_values else [])
         return CheckResult("scripts", title, FAIL, ", ".join(parts), details, data)
     return CheckResult(
         "scripts", title, PASS, "both scripts alive for the whole run, no script fault message", data=data
