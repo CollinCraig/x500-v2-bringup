@@ -12,6 +12,8 @@ not ignore) and every commit message:
        paths, street addresses, FAA tracking or registration numbers.
     3. No simulator or flight artefacts: eeprom.bin, logs/, terrain/,
        signoffs/, .venv/, telemetry logs.
+    4. Only text files, except PNG images in docs/assets/ (the README
+       preview, rendered from the HTML file next to it).
 
 A local deny list can be added without storing it in the repository:
 
@@ -60,6 +62,15 @@ FORBIDDEN_PATH_PATTERNS = (
     re.compile(r"\.(BIN|bin)$"),
     re.compile(r"(^|/)mav\.parm$"),
 )
+
+
+IMAGE_ASSET = re.compile(r"^docs/assets/[A-Za-z0-9._-]+\.png$")
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+
+
+def is_image_asset(name: str, data: bytes) -> bool:
+    """A PNG in docs/assets/ that really is a PNG. Nothing else may be binary."""
+    return bool(IMAGE_ASSET.match(name)) and data.startswith(PNG_SIGNATURE)
 
 
 @dataclass(frozen=True)
@@ -130,6 +141,9 @@ def scan_files(names: list[str]) -> tuple[list[Finding], int]:
         if not path.is_file():
             continue
         data = path.read_bytes()
+        if is_image_asset(name, data):
+            scanned += 1
+            continue
         if b"\0" in data:
             findings.append(Finding("binary file", name, "NUL byte found: only text files belong in this repository"))
             continue

@@ -11,7 +11,7 @@ import subprocess
 import pytest
 
 import hygiene_check
-from hygiene_check import scan_commits, scan_files, scan_paths, scan_text, tracked_files
+from hygiene_check import PNG_SIGNATURE, is_image_asset, scan_commits, scan_files, scan_paths, scan_text, tracked_files
 
 EM_DASH = chr(0x2014)
 
@@ -113,6 +113,15 @@ def test_scanner_allows_repo_paths(name):
     assert scan_paths([name]) == []
 
 
+def test_only_real_png_files_in_docs_assets_may_be_binary():
+    png = PNG_SIGNATURE + b"\0\0\0\rIHDR"
+    assert is_image_asset("docs/assets/x500-v2-bringup-preview.png", png)
+    assert not is_image_asset("docs/assets/x500-v2-bringup-preview.png", b"text\0with a NUL")
+    assert not is_image_asset("params/preview.png", png)
+    assert not is_image_asset("docs/assets/sub/preview.png", png)
+    assert not is_image_asset("docs/assets/eeprom.bin", png)
+
+
 # -- the repository is clean --------------------------------------------------
 
 
@@ -159,7 +168,10 @@ def test_every_text_file_is_ascii_or_plain_utf8(repo_root):
         pytest.skip("not a git work tree")
     odd = {}
     for name in tracked_files(include_untracked=True):
-        text = (repo_root / name).read_text(encoding="utf-8")
+        data = (repo_root / name).read_bytes()
+        if is_image_asset(name, data):
+            continue
+        text = data.decode("utf-8")
         chars = sorted({ch for ch in text if ord(ch) > 126})
         if chars:
             odd[name] = [hex(ord(ch)) for ch in chars]

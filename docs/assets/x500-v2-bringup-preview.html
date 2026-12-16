@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<!--
+  Source for docs/assets/x500-v2-bringup-preview.png. Same visual family as
+  mavguard-rs/docs/assets/mavguard-preview.html.
+
+  Every number comes from the repo:
+    - 694 passed, 1 skipped: `pytest -m "not sitl" -q`, local run on 2026-12-16
+    - 6 files, 276 lines, 0 errors, 5687 names: `python tools/validate_params.py`
+    - 6 of 6 hashes: `python tools/profile_manifest.py` (params/MANIFEST.sha256)
+    - 20 bindings: VERIFIED_BINDINGS in tests/test_lua_static.py, checked
+      against docs.lua of the ArduPilot tree at c8dd304
+    - 1.5 s, 20 and 10 percent: README.md and scripts/README.md
+    - 165 of 165, 0 Lua errors, 4.7.3: verification/VERIFICATION.md section 8
+    - SITL status and pending items: verification/VERIFICATION.md status
+      notes and section 9
+    - gate rows: docs/REFERENCE.md
+
+  Render at 1400x720, 2x scale:
+
+    chrome --headless=new --hide-scrollbars --force-device-scale-factor=2 \
+      --window-size=1400,720 --screenshot=docs/assets/x500-v2-bringup-preview.png \
+      docs/assets/x500-v2-bringup-preview.html
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>x500-v2-bringup preview</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1400px; height: 720px; overflow: hidden; }
+  body {
+    background: #0b0b0b;
+    color: #e8e8e8;
+    font-family: "Segoe UI", "Inter", system-ui, sans-serif;
+    padding: 34px 36px 0;
+  }
+  .mono { font-family: "Cascadia Mono", "Consolas", monospace; }
+  .muted { color: #a3a3a3; }
+  .dim { color: #7a7a7a; }
+
+  header { display: flex; justify-content: space-between; align-items: flex-start; }
+  h1 { font-size: 36px; font-weight: 700; letter-spacing: -0.3px; }
+  .sub { margin-top: 6px; font-size: 16px; color: #b5b5b5; }
+  .cmd { margin-top: 8px; font-size: 13.5px; color: #8fb8ff; }
+
+  .verdict {
+    display: flex; align-items: center; gap: 16px;
+    background: #161616; border: 1px solid #2e2e2e; border-radius: 12px;
+    padding: 12px 22px 12px 18px;
+  }
+  .verdict .tick { color: #22c55e; font-size: 34px; font-weight: 700; line-height: 1; }
+  .label { font-size: 11.5px; letter-spacing: 1.4px; text-transform: uppercase; color: #a3a3a3; }
+  .verdict .big { font-size: 28px; font-weight: 700; line-height: 1.1; }
+  .verdict .note { font-size: 12.5px; color: #a3a3a3; white-space: nowrap; }
+
+  hr { border: 0; border-top: 1px solid #262626; margin: 22px 0 22px; }
+
+  .card {
+    background: #171717; border: 1px solid #2c2c2c; border-radius: 12px;
+    position: relative; overflow: hidden;
+  }
+  .card::before {
+    content: ""; position: absolute; left: 0; right: 0; top: 0; height: 3px;
+    background: var(--accent, #3a3a3a);
+  }
+  .red { --accent: #ef4444; }
+  .green { --accent: #22c55e; }
+  .blue { --accent: #3b82f6; }
+  .amber { --accent: #f59e0b; }
+
+  .flow { display: grid; grid-template-columns: 262px 40px 1fr 40px 262px; align-items: stretch; }
+  .flow .card { padding: 18px 18px 16px; }
+  .arrow { display: flex; align-items: center; justify-content: center; color: #6b6b6b; font-size: 22px; }
+  .node-title { font-size: 21px; font-weight: 700; margin: 6px 0 8px; }
+  .node-list { font-size: 13.5px; color: #b5b5b5; line-height: 1.6; }
+  .node-list .mono { font-size: 12.5px; color: #d4d4d4; }
+
+  .guard-head { display: flex; justify-content: space-between; align-items: baseline; }
+  .stages { font-size: 12.5px; color: #9a9a9a; }
+  .rows { margin-top: 8px; }
+  .row {
+    display: grid; grid-template-columns: 1fr 124px; align-items: center;
+    padding: 7px 0; border-top: 1px solid #262626; font-size: 13.5px;
+  }
+  .row:first-child { border-top: 0; }
+  .row .mono { font-size: 12.5px; color: #d4d4d4; }
+  .pill {
+    justify-self: end; font-size: 11.5px; font-weight: 700; letter-spacing: 0.6px;
+    border-radius: 999px; padding: 3px 10px; border: 1px solid; white-space: nowrap;
+  }
+  .p-red { color: #f87171; border-color: #7f1d1d; background: #1f1111; }
+  .p-amber { color: #fbbf24; border-color: #78350f; background: #1f1709; }
+  .p-green { color: #4ade80; border-color: #14532d; background: #0f1d13; }
+
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-top: 22px; }
+  .stats .card { padding: 16px 18px 14px; }
+  .value { font-size: 30px; font-weight: 700; margin: 6px 0 4px; letter-spacing: -0.3px; }
+  .value small { font-size: 15px; font-weight: 600; color: #b5b5b5; letter-spacing: 0; }
+  .detail { font-size: 13px; color: #a3a3a3; line-height: 1.45; }
+  .detail b { color: #e8e8e8; font-weight: 600; }
+
+  footer {
+    margin-top: 20px; font-size: 12px; line-height: 1.5; color: #8a8a8a;
+  }
+  footer .mono { font-size: 11.5px; color: #a3a3a3; }
+</style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>x500-v2-bringup</h1>
+      <div class="sub">Profiles, a props-off bench gate and on-board Lua safety scripts for a Holybro X500 V2 on a Pixhawk 6C.</div>
+      <div class="cmd mono">$ x500-preflight --connect COM7:57600 --battery zeee --env outdoor --interactive</div>
+    </div>
+    <div class="verdict">
+      <div class="tick">&#10003;</div>
+      <div>
+        <div class="label">Offline suite</div>
+        <div class="big">PASS</div>
+        <div class="note">694 passed, 1 skipped, SITL deselected</div>
+      </div>
+    </div>
+  </header>
+
+  <hr>
+
+  <section class="flow">
+    <div class="card blue">
+      <div class="label">Load</div>
+      <div class="node-title">Param profiles</div>
+      <div class="node-list">base<br>battery: LiPo or Li-ion<br>env: outdoor or indoor<br>OpenDroneID<br><span class="dim">hashed in <span class="mono">MANIFEST.sha256</span></span></div>
+    </div>
+    <div class="arrow">&#10140;</div>
+    <div class="card amber">
+      <div class="guard-head">
+        <div>
+          <div class="label">Bench gate, props off</div>
+          <div class="node-title">x500-preflight</div>
+        </div>
+        <div class="stages">lock sender &rarr; read &rarr; <span class="mono">TIMESYNC</span> &rarr; grade</div>
+      </div>
+      <div class="rows">
+        <div class="row"><span>Profile file hash differs from the manifest</span><span class="pill p-red">FAIL</span></div>
+        <div class="row"><span>Armed heartbeat or &ldquo;Arming motors&rdquo; at any time</span><span class="pill p-red">FAIL</span></div>
+        <div class="row"><span>Arm switch moved <span class="dim">(Motor Emergency Stop on)</span></span><span class="pill p-amber">E-STOP GATED</span></div>
+        <div class="row"><span>Vehicle gone before the final <span class="mono">TIMESYNC</span> echo</span><span class="pill p-red">FAIL</span></div>
+        <div class="row"><span>Interactive run, every mandatory check done</span><span class="pill p-green">SIGN-OFF</span></div>
+      </div>
+    </div>
+    <div class="arrow">&#10140;</div>
+    <div class="card green">
+      <div class="label">On the autopilot</div>
+      <div class="node-title">Lua scripts</div>
+      <div class="node-list"><span class="mono">companion_watchdog</span><br>GUIDED, Pi silent 1.5 s: LOITER<br><span class="mono">smart_battery_guard</span><br>sag-corrected, 20 / 10 percent<br><span class="dim">ArduCopter 4.7.x, Pixhawk 6C</span></div>
+    </div>
+  </section>
+
+  <section class="stats">
+    <div class="card green">
+      <div class="label">Param profiles</div>
+      <div class="value">6 <small>files, 276 lines</small></div>
+      <div class="detail"><b>0 validator errors</b> against ArduCopter 4.7.2 metadata, 5,687 names. SHA-256 manifest 6 of 6.</div>
+    </div>
+    <div class="card green">
+      <div class="label">Lua bindings</div>
+      <div class="value">20 <small>checked</small></div>
+      <div class="detail"><b>Every script call</b> is on a list checked against ArduPilot <span class="mono">docs.lua</span>.</div>
+    </div>
+    <div class="card blue">
+      <div class="label">Pixhawk 6C on USB</div>
+      <div class="value">165 of 165 <small>matched</small></div>
+      <div class="detail">ArduCopter 4.7.3, both scripts booted, <b>0 Lua errors</b>. Earlier profile and scripts.</div>
+    </div>
+    <div class="card amber">
+      <div class="label">Still pending</div>
+      <div class="value">SITL, flight</div>
+      <div class="detail">SITL not run again after the hardening. Carrier power, real RC switches, first hover.</div>
+    </div>
+  </section>
+
+  <footer>
+    Offline numbers from local runs on 2026-12-16: <span class="mono">pytest -m "not sitl"</span>, <span class="mono">validate_params.py</span>, <span class="mono">profile_manifest.py</span>.
+    Hardware: bare Pixhawk 6C on USB, no battery, motors or props, 2026-12-14. Bench and offline results, not flight data.
+    Unsigned MAVLink: sender IDs can be forged; the tool records the signed flag and verifies no signature.
+    Transcripts: <span class="mono">verification/VERIFICATION.md</span>
+  </footer>
+</body>
+</html>
