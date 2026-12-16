@@ -83,6 +83,10 @@ two values change, and they must go back before any vehicle run.
    `SBG_CHEM` set it says LiPo whatever the pack: the first load could not
    set `SBG_CHEM` yet, so the script uses its default 0 (LiPo). One that
    ran the older scripts shows the chemistry it already has.
+   With no pack, these scripts send no other `SBG:` message while
+   disarmed: a voltage under 5 V never enters the battery guard. If
+   `SBG: cell 0.04 V under load, CRITICAL` shows, the 2026-12-14 script
+   is still on the card: do step 1 again.
 4. Load the same three files a second time. Write, then reboot. The new
    script parameters (`WDG_CHAN`, and on a first install all `SBG_` ones)
    exist only after the scripts have run once (step 3), so the first load

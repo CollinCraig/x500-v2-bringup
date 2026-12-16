@@ -23,7 +23,7 @@ The pipeline has three layers:
 
 | Done | Where |
 | --- | --- |
-| 808 offline tests pass, 6 profiles validate with 0 errors, manifest 6 of 6 | This repo, `pytest -m "not sitl"` |
+| 810 offline tests pass, 6 profiles validate with 0 errors, manifest 6 of 6 | This repo, `pytest -m "not sitl"` |
 | Bare Pixhawk 6C on USB, ArduCopter 4.7.3: 165 of 165 profile parameters matched, both scripts booted with 0 Lua errors | [VERIFICATION.md](verification/VERIFICATION.md) section 8 |
 | SiK radio, M10 GPS, MTF-01P, Remote ID on CAN1, Pi 5 with Hailo-8 and OV9281, each on the bench | VERIFICATION.md sections 8.1 to 8.5 |
 | 6 of 6 SITL scenarios, 126 of 126 assertions (2026-12-08) | VERIFICATION.md section 2 |

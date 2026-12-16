@@ -401,3 +401,21 @@ def test_m4_review_battery_guard_banner_follows_the_two_loads():
     assert "default 0 (LiPo)" in steps[ready]
     assert "`SBG: battery guard ready, Li-ion 4S` with the Auline settings" in steps[second]
     assert "`SBG: battery guard ready, LiPo 4S` with the Zeee settings" in steps[second]
+
+
+@pytest.mark.parametrize("volts", [0.0, 0.16])  # 0.16 V: the 0.04 V per cell of the 2026-12-14 bench log
+def test_m4_review_battery_guard_is_quiet_disarmed_without_a_pack(volts):
+    """The 2026-12-14 script sent "SBG: cell 0.04 V under load, CRITICAL"
+    on the USB bench with no pack. The present script drops every voltage
+    outside 5 to 30 V and reports bad data only when armed, so disarmed it
+    sends the banner and nothing else. The README tells the operator that
+    the old text means the old script is still on the SD card."""
+    sim = lua_guard()
+    sim.sim.batt.voltage = volts
+    sim.sim.batt.current = 0.0
+    sim.run(40000)
+    assert sim.text_strings() == ["SBG: battery guard ready, LiPo 4S"]
+    steps = numbered_steps(readme_section("USB bench test"))
+    ready = next(n for n, body in steps.items() if "WDG: companion watchdog ready" in body)
+    assert "`SBG: cell 0.04 V under load, CRITICAL`" in steps[ready]
+    assert "2026-12-14 script is still on the card" in steps[ready]
