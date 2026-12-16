@@ -14,7 +14,7 @@ The pipeline has three layers:
    checked against the ArduCopter 4.7.2 parameter metadata.
 2. **Bench gate.** `x500-preflight` connects over MAVLink with the props off,
    checks the profile, switches, failsafes and scripts, and writes a
-   Markdown and JSON sign-off. It never arms and never sets a parameter.
+   Markdown and JSON sign-off. It sends no arm command and no parameter write.
 3. **On the autopilot.** `companion_watchdog.lua` and
    `smart_battery_guard.lua` watch the companion link and the battery in
    flight.
@@ -23,7 +23,7 @@ The pipeline has three layers:
 
 | Done | Where |
 | --- | --- |
-| 694 offline tests pass, 6 profiles validate with 0 errors, manifest 6 of 6 | This repo, `pytest -m "not sitl"` |
+| 769 offline tests pass, 6 profiles validate with 0 errors, manifest 6 of 6 | This repo, `pytest -m "not sitl"` |
 | Bare Pixhawk 6C on USB, ArduCopter 4.7.3: 165 of 165 profile parameters matched, both scripts booted with 0 Lua errors | [VERIFICATION.md](verification/VERIFICATION.md) section 8 |
 | SiK radio, M10 GPS, MTF-01P, Remote ID on CAN1, Pi 5 with Hailo-8 and OV9281, each on the bench | VERIFICATION.md sections 8.1 to 8.5 |
 | 6 of 6 SITL scenarios, 126 of 126 assertions (2026-12-08) | VERIFICATION.md section 2 |
@@ -174,8 +174,11 @@ python3 tools/verify_sitl.py all
 python3 -m pytest -m sitl
 ```
 
-Transcripts of every run are in
-[verification/VERIFICATION.md](verification/VERIFICATION.md).
+[verification/VERIFICATION.md](verification/VERIFICATION.md) records
+selected runs, not every run: the SITL scenarios of 2026-12-08 and the
+hardware bench checks of 2026-12-14, with their transcripts in
+`verification/`, plus summaries of later offline test runs and a list of
+what is still not verified.
 
 ## Known limits
 

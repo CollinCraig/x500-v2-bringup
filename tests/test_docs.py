@@ -147,3 +147,69 @@ def test_markdown_tables_are_well_formed(repo_root):
             if previous.startswith("|"):
                 assert line.count("|") == previous.count("|"), f"{name}:{index + 1}: column count changes"
         assert not in_code, f"{name}: code block not closed"
+
+
+# -- docs/REFERENCE.md agrees with the command line parser --------------------
+
+REFERENCE = "docs/REFERENCE.md"
+
+
+def reference_section(repo_root, heading: str) -> str:
+    return read(repo_root, REFERENCE).split(f"\n## {heading}\n", 1)[1].split("\n## ", 1)[0]
+
+
+def reference_option_rows(repo_root) -> dict[str, str]:
+    """Option string -> its table row, from the Options table."""
+    rows = {}
+    for line in reference_section(repo_root, "Options").splitlines():
+        if not line.startswith("| `-"):
+            continue
+        first_cell = line.split("|")[1]
+        for span in CODE_SPAN.findall(first_cell):
+            rows[span.split()[0]] = line
+    return rows
+
+
+def test_reference_lists_every_option_of_the_parser_and_no_other(repo_root):
+    from preflight_cli import cli
+
+    parser_options = {s for action in cli.build_parser()._actions for s in action.option_strings}
+    assert len(parser_options) == 23  # 22 options; -h and --help are one
+    assert set(reference_option_rows(repo_root)) == parser_options
+
+
+def test_reference_option_choices_and_defaults_agree_with_the_parser(repo_root):
+    from preflight_cli import cli
+
+    rows = reference_option_rows(repo_root)
+    for action in cli.build_parser()._actions:
+        row = rows[action.option_strings[-1]]
+        if action.choices:
+            assert f"{action.option_strings[-1]} {{{','.join(sorted(action.choices))}}}" in row
+        if action.required:
+            assert "| Required." in row
+        if isinstance(action.default, float):
+            assert f"Default: {action.default:g}" in row
+    assert "Default: `./signoffs`" in rows["--out-dir"]
+
+
+def test_reference_exit_codes_cover_usage_errors_and_say_which_runs_write_a_report(repo_root):
+    table = reference_section(repo_root, "Exit codes and output")
+    assert "| 2 | Usage error from the argument parser" in table
+    assert "| 3 | Usage" not in table
+    for code, meaning in (("0", "PASS"), ("1", "FAIL"), ("2", "INCOMPLETE")):
+        assert f"| {code} | {meaning}" in table
+    assert "Every exit before that writes neither file" in table
+
+
+def test_reference_makes_no_physical_promise_about_arming(repo_root):
+    text = read(repo_root, REFERENCE)
+    assert "cannot arm" not in text
+    assert "The tool cannot stop a vehicle from arming" in text
+
+
+def test_reference_tables_are_well_formed(repo_root):
+    lines = read(repo_root, REFERENCE).splitlines()
+    for index, line in enumerate(lines):
+        if line.startswith("|") and index and lines[index - 1].startswith("|"):
+            assert line.count("|") == lines[index - 1].count("|"), f"{REFERENCE}:{index + 1}: column count changes"

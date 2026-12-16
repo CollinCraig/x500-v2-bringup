@@ -6,8 +6,9 @@ Examples:
     x500-preflight --connect udpin:0.0.0.0:14550 --battery zeee --env indoor --non-interactive
     x500-preflight --connect tcp:127.0.0.1:5760 --battery zeee --env outdoor --sitl --props-off
 
-Exit codes: 0 PASS, 1 FAIL, 2 INCOMPLETE (a required step was not done), 3 usage or link error
-(also: --sitl refused because the vehicle is not a simulator or the propellers were not confirmed off).
+Exit codes: 0 PASS, 1 FAIL, 2 INCOMPLETE (a required step was not done), each with a report.
+Without a report: 2 for a command line error (argparse), 3 for a profile or link error, for --sitl
+refused (not a simulator, or the propellers not confirmed off) or for Ctrl+C. See docs/REFERENCE.md.
 
 A report is a flight sign-off only if `valid_for_flight_signoff` is true: verdict
 PASS, every required check present and passed, an interactive run, the

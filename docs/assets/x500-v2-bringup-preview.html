@@ -4,7 +4,7 @@
   mavguard-rs/docs/assets/mavguard-preview.html.
 
   Every number comes from the repo:
-    - 694 passed, 1 skipped: `pytest -m "not sitl" -q`, local run on 2026-12-16
+    - 769 passed, 1 skipped: `pytest -m "not sitl" -q`, local run on 2026-12-16
     - 6 files, 276 lines, 0 errors, 5687 names: `python tools/validate_params.py`
     - 6 of 6 hashes: `python tools/profile_manifest.py` (params/MANIFEST.sha256)
     - 20 bindings: VERIFIED_BINDINGS in tests/test_lua_static.py, checked
@@ -13,13 +13,20 @@
     - 165 of 165, 0 Lua errors, 4.7.3: verification/VERIFICATION.md section 8
     - SITL status and pending items: verification/VERIFICATION.md status
       notes and section 9
-    - gate rows: docs/REFERENCE.md
+    - gate rows: docs/REFERENCE.md; the SIGN-OFF row lists every condition
+      of signoff_blockers() in preflight_cli/report.py, the only way to
+      valid_for_flight_signoff = true (18 = len(MANDATORY_CHECKS))
 
   Render at 1400x720, 2x scale:
 
     chrome --headless=new --hide-scrollbars --force-device-scale-factor=2 \
       --window-size=1400,720 --screenshot=docs/assets/x500-v2-bringup-preview.png \
       docs/assets/x500-v2-bringup-preview.html
+
+  The PNG must hold only IHDR, IDAT and IEND, with nothing after IEND
+  (tools/hygiene_check.py parses it whole). Check it with:
+
+    python -c "import sys; sys.path.insert(0, 'tools'); import hygiene_check as h; print(h.png_problem(open('docs/assets/x500-v2-bringup-preview.png', 'rb').read()))"
 -->
 <html lang="en">
 <head>
@@ -117,7 +124,7 @@
       <div>
         <div class="label">Offline suite</div>
         <div class="big">PASS</div>
-        <div class="note">694 passed, 1 skipped, SITL deselected</div>
+        <div class="note">769 passed, 1 skipped, SITL deselected</div>
       </div>
     </div>
   </header>
@@ -144,7 +151,7 @@
         <div class="row"><span>Armed heartbeat or &ldquo;Arming motors&rdquo; at any time</span><span class="pill p-red">FAIL</span></div>
         <div class="row"><span>Arm switch moved <span class="dim">(Motor Emergency Stop on)</span></span><span class="pill p-amber">E-STOP GATED</span></div>
         <div class="row"><span>Vehicle gone before the final <span class="mono">TIMESYNC</span> echo</span><span class="pill p-red">FAIL</span></div>
-        <div class="row"><span>Interactive run, every mandatory check done</span><span class="pill p-green">SIGN-OFF</span></div>
+        <div class="row"><span><span class="mono">valid_for_flight_signoff = true</span> only if: verdict PASS, 18 of 18 checks passed<br><span class="dim">interactive run, canonical profile files, no overlay, no SIM_* parameter</span></span><span class="pill p-green">SIGN-OFF</span></div>
       </div>
     </div>
     <div class="arrow">&#10140;</div>
@@ -182,7 +189,7 @@
     Offline numbers from local runs on 2026-12-16: <span class="mono">pytest -m "not sitl"</span>, <span class="mono">validate_params.py</span>, <span class="mono">profile_manifest.py</span>.
     Hardware: bare Pixhawk 6C on USB, no battery, motors or props, 2026-12-14. Bench and offline results, not flight data.
     Unsigned MAVLink: sender IDs can be forged; the tool records the signed flag and verifies no signature.
-    Transcripts: <span class="mono">verification/VERIFICATION.md</span>
+    Selected runs and transcripts: <span class="mono">verification/VERIFICATION.md</span>
   </footer>
 </body>
 </html>

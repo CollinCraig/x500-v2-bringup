@@ -5,20 +5,34 @@ The [README](../README.md) has the short version.
 
 ## Options
 
+Every option of `x500-preflight --help`. `--connect`, `--battery` and
+`--env` are required. At most one of `--interactive`, `--non-interactive`
+and `--sitl` may be given; with none of them the run is non-interactive.
+
 | Option | Function |
 | --- | --- |
-| `--connect` | Serial port (USB or SiK radio, with an optional `:baud`), `udpin:`, `udpout:` or `tcp:` endpoint |
-| `--battery auline` or `zeee` | Battery file that the vehicle must have |
-| `--env outdoor` or `indoor` | Environment file that the vehicle must have |
+| `-h`, `--help` | Prints the usage and every option, then exits 0. No connection, no report |
+| `--version` | Prints the tool version, then exits 0. No connection, no report |
+| `--connect ENDPOINT` | Required. Serial device (`/dev/ttyACM0`, `COM7`, or `COM7:57600` with a baud rate), or a `udpin:`, `udpout:`, `udp:`, `tcp:`, `tcpin:` or `udpbcast:` endpoint. Any other form is a link error (exit 3) |
+| `--baud N` | Serial baud rate (USB: any, SiK radio: 57600). Wins over a `:baud` in `--connect`. Default: the `:baud` in `--connect`, else 115200. Not used for UDP or TCP |
+| `--battery {auline,zeee}` | Required. Battery file that the vehicle must have |
+| `--env {indoor,outdoor}` | Required. Environment file that the vehicle must have |
 | `--opendroneid` | Also expect `opendroneid_template.param` |
-| `--profile-base FILE`, `--params-dir DIR` | A different base file or profile directory. The report is then not a flight sign-off, and it FAILS if a safety setting is weaker than in `params/` |
-| `--extra-overlay FILE` | Extra file loaded last (test rigs, simulators). The report is then not a flight sign-off |
+| `--profile-base FILE` | Base profile file. Default: `params/x500_v2_base.param`. Any other file makes the report not a flight sign-off, and it FAILS if a safety setting is weaker than in `params/` |
+| `--params-dir DIR` | Directory with the `.param` profiles. Default: `params/`. Any other directory makes the report not a flight sign-off, and it FAILS if a safety setting is weaker than in `params/` |
+| `--scripts-dir DIR` | Directory with the Lua scripts, read to name the script parameters. Default: `scripts/` of this repository |
+| `--extra-overlay FILE` | Extra `.param` overlay loaded last (test rigs, simulators). Give it again for each further file. The report is then not a flight sign-off |
 | `--interactive` | Tells you which switch to move, and checks each position |
-| `--non-interactive` | No prompts. The switch test and the RC loss test are reported as NOT DONE |
-| `--skip-rc-loss` | Leaves out the transmitter-off test. It is reported as NOT DONE: the run is INCOMPLETE and not a flight sign-off |
+| `--non-interactive` | No prompts. The switch test and the RC loss test are reported as NOT DONE. Also the mode when no mode option is given |
 | `--sitl` | Simulator only. The tool sends RC overrides. Refused on a port that is not a loopback endpoint, and refused before the first override unless the vehicle shows the ArduPilot SITL fingerprint (`SIM_SPEEDUP`, `SIM_ENGINE_MUL`, `SIM_GPS1_TYPE` (SIM_GPS_TYPE on older builds), and 20 or more `SIM_*` parameters) and you type PROPS OFF at a terminal |
 | `--props-off` | With `--sitl`: confirms that no propeller is fitted, in place of the typed PROPS OFF |
-| `--out-dir DIR` | Report directory. Default: `./signoffs/` (ignored by git) |
+| `--out-dir DIR` | Report directory. Default: `./signoffs` (ignored by git) |
+| `--step-timeout SECONDS` | Time to wait for each switch move. Default: 45 |
+| `--settle SECONDS` | Time to wait for the EKF to be ready. Default: 60 |
+| `--sensor-window SECONDS` | Time to listen for MTF-01P rangefinder and flow messages. Default: 10 |
+| `--allow-no-gps` | Outdoor profile on an indoor bench: no GPS position is reported as NOT DONE instead of FAIL. The run is then INCOMPLETE and not a flight sign-off |
+| `--skip-rc-loss` | Leaves out the transmitter-off test. It is reported as NOT DONE: the run is INCOMPLETE and not a flight sign-off |
+| `--connect-timeout SECONDS` | Time to wait for the connection and the first autopilot heartbeat. Default: 30. No heartbeat in time is a link error (exit 3) |
 
 ## What it checks
 
@@ -78,27 +92,49 @@ boundary in [verification/VERIFICATION.md](../verification/VERIFICATION.md).
 
 ## When a report is a flight sign-off
 
-Only if `valid_for_flight_signoff` is true in the JSON: verdict PASS, every
-mandatory check present and done (an empty or partial report never is one),
-an `--interactive` run, the canonical profile files, no extra overlay, no
-simulator (no `--sitl`, and no vehicle with `SIM_*` parameters). Otherwise
-the Markdown report starts with the reasons, and the JSON lists them in
-`signoff_blockers`.
+Only if `valid_for_flight_signoff` is true in the JSON: verdict PASS (no
+FAIL and no NOT DONE), all 18 mandatory checks present and passed (PASS, or
+WARN with a finding that the operator accepts), an `--interactive` run, the
+canonical profile files, no extra overlay and no simulator (no `--sitl`, and
+no vehicle with `SIM_*` parameters). An empty or partial report never is
+one. Otherwise the Markdown report starts with the reasons, and the JSON
+lists them in `signoff_blockers`.
 
 ## What it sends
 
-The tool only reads from the vehicle. It also sends TIMESYNC requests,
-which ArduPilot only echoes. It does not set parameters and it does not
-arm. The arm switch is tested with the Motor Emergency Stop on, so the
-vehicle cannot arm during the test.
+The tool sends its own heartbeat, parameter read requests, message and
+stream rate requests (`MAV_CMD_REQUEST_MESSAGE`,
+`MAV_CMD_SET_MESSAGE_INTERVAL`), the pre-arm check command
+(`MAV_CMD_RUN_PREARM_CHECKS`) and TIMESYNC challenges, which ArduPilot only
+echoes. It never sends `PARAM_SET` and never an arm or disarm command. With
+`--sitl` it also sends RC overrides, on a loopback simulator endpoint only,
+and those overrides move the simulated arm switch.
+
+The tool cannot stop a vehicle from arming. In an interactive run the
+operator moves the arm switch only with the Motor Emergency Stop switch on,
+and ArduCopter is expected to refuse to arm then. The tool checks that, it
+does not enforce it: an armed heartbeat or an "Arming motors" notice at any
+time of the run fails the `disarmed` check, and one during the arm switch
+test also fails `rc_switches` ("the vehicle ARMED with the emergency stop
+on"). Keep the propellers off for the whole run.
 
 ## Exit codes and output
 
-| Exit code | Meaning |
-| --- | --- |
-| 0 | PASS |
-| 1 | FAIL |
-| 2 | INCOMPLETE: a necessary step was not done |
-| 3 | Usage or link error, or `--sitl` refused (not a simulator, or propellers not confirmed off) |
+| Exit code | Meaning | Report |
+| --- | --- | --- |
+| 0 | PASS | Written |
+| 0 | `--help` or `--version` | None |
+| 1 | FAIL | Written |
+| 1 | Unexpected error: Python prints a traceback | None |
+| 2 | INCOMPLETE: a necessary step was NOT DONE | Written |
+| 2 | Usage error from the argument parser: `--connect`, `--battery` or `--env` missing, a value outside the choices, a number that does not parse, an unknown option, or two of `--interactive`, `--non-interactive` and `--sitl`. The usage goes to standard error | None |
+| 3 | `--sitl` on an endpoint that is not loopback, refused before any connection | None |
+| 3 | Profile error: a profile file or directory that is missing or does not parse, found before any connection | None |
+| 3 | Link error: a `--connect` value of no known form, no connection, or no autopilot heartbeat within `--connect-timeout` | None |
+| 3 | `--sitl` refused after the parameter download: no SITL fingerprint on the vehicle, or the propellers not confirmed off | None |
+| 3 | Interrupted with Ctrl+C | None |
 
-Each run writes `bench-signoff-<UTC time>-<battery>-<env>.md` and `.json`.
+Only a run that reaches the end writes a report: one
+`bench-signoff-<UTC time>-<battery>-<env>.md` and one `.json` in
+`--out-dir`. Every exit before that writes neither file, so an exit code of
+1 or 2 is a FAIL or an INCOMPLETE only when the two files exist.
