@@ -367,3 +367,37 @@ def test_l4_docs_state_the_outdoor_remote_id_rule():
         assert args.interactive and args.connect and args.battery and args.env
     assert any("--env outdoor --opendroneid --interactive" in command for command in commands)
     assert "--env outdoor" in cli.__doc__ and "--opendroneid with --env outdoor" in cli.__doc__
+
+
+def lua_guard(**params):
+    pytest.importorskip("lupa")
+    from lua_sim import LuaSim
+
+    sim = LuaSim(SCRIPTS / "smart_battery_guard.lua", {})
+    for name, value in params.items():
+        sim.set_param(name, value)
+    return sim
+
+
+def test_m4_review_battery_guard_banner_follows_the_two_loads():
+    """Review: on a first install SBG_CHEM does not exist at the first load,
+    so the banner after that reboot is the default LiPo whatever the pack.
+    The second load sets SBG_CHEM 1 (Auline): the guard announces Li-ion at
+    once, and again after the reboot (a fresh script run)."""
+    sim = lua_guard()  # first boot after the first load: script defaults only
+    sim.run(1000)
+    assert sim.param("SBG_CHEM") == 0
+    assert sim.text_strings() == ["SBG: battery guard ready, LiPo 4S"]
+    sim.set_param("SBG_CHEM", 1)  # second load, before its reboot
+    sim.run(1000)
+    assert sim.text_strings()[-1] == "SBG: battery guard ready, Li-ion 4S"
+    rebooted = lua_guard(SBG_CHEM=1, SBG_CELLS=4)
+    rebooted.run(1000)
+    assert rebooted.text_strings() == ["SBG: battery guard ready, Li-ion 4S"]
+    steps = numbered_steps(readme_section("USB bench test"))
+    ready = next(n for n, body in steps.items() if "WDG: companion watchdog ready" in body)
+    second = next(n for n, body in steps.items() if "a second time" in body)
+    assert "`SBG: battery guard ready, LiPo 4S`" in steps[ready] and "Li-ion" not in steps[ready]
+    assert "default 0 (LiPo)" in steps[ready]
+    assert "`SBG: battery guard ready, Li-ion 4S` with the Auline settings" in steps[second]
+    assert "`SBG: battery guard ready, LiPo 4S` with the Zeee settings" in steps[second]

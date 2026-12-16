@@ -79,11 +79,17 @@ two values change, and they must go back before any vehicle run.
    sets `SCR_ENABLE,1` and the script memory. Write, then reboot.
 3. After that reboot, these two messages must show:
    `WDG: companion watchdog ready sys 1 comp 191` and
-   `SBG: battery guard ready, LiPo 4S` (`Li-ion 4S` with the Auline pack
-   settings).
+   `SBG: battery guard ready, LiPo 4S`. On an autopilot that never had
+   `SBG_CHEM` set it says LiPo whatever the pack: the first load could not
+   set `SBG_CHEM` yet, so the script uses its default 0 (LiPo). One that
+   ran the older scripts shows the chemistry it already has.
 4. Load the same three files a second time. Write, then reboot. The new
-   script parameters (`WDG_CHAN` is one) exist only after the scripts have
-   run once (step 3), so the first load cannot set them.
+   script parameters (`WDG_CHAN`, and on a first install all `SBG_` ones)
+   exist only after the scripts have run once (step 3), so the first load
+   cannot set them. The guard announces a changed chemistry at once, and
+   again after every reboot, so after this reboot it must show
+   `SBG: battery guard ready, LiPo 4S` with the Zeee settings, or
+   `SBG: battery guard ready, Li-ion 4S` with the Auline settings.
 5. The three files hold 166 different parameters (172 with
    `opendroneid_template.param`). The second load must write all of them
    with no error.
