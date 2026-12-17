@@ -160,7 +160,7 @@ def test_the_committed_preview_is_a_clean_png(repo_root):
     name = "docs/assets/x500-v2-bringup-preview.png"
     data = (repo_root / name).read_bytes()
     assert png_problem(data) is None
-    assert data[16:24] == (2800).to_bytes(4, "big") + (1440).to_bytes(4, "big")
+    assert data[16:24] == (1920).to_bytes(4, "big") + (930).to_bytes(4, "big")
 
 
 @pytest.mark.parametrize(

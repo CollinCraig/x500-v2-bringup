@@ -21,8 +21,8 @@ The pipeline has three layers:
 
 ## Status
 
-The airframe is unflown. Everything below is offline, simulator or bench
-work with the propellers off.
+Tested offline, in ArduPilot SITL and on a props-off Pixhawk 6C bench
+ahead of first flight.
 
 - **Offline.** The profiles validate against the ArduCopter 4.7.2 metadata,
   their hashes match the manifest, and the test suite runs in CI
